@@ -14,6 +14,8 @@ const server = http.createServer(app);
 
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
+// Use the visitor's real IP (Cloudflare's CF-Connecting-IP on the live server) for rate limits and logs.
+app.use(require('./utils/clientIp').useClientIp);
 
 const configuredOrigins = (process.env.CORS_ORIGINS || process.env.ALLOWED_ORIGINS || '')
   .split(',')
@@ -48,6 +50,9 @@ const io = socketIo(server, {
     methods: ['GET', 'POST', 'PUT', 'DELETE']
   }
 });
+
+// Admin dashboard (Ingather team only). Mounted before the shared CORS because it uses its own sign-in cookie.
+app.use('/api/admin', require('./routes/adminRoutes'));
 
 // Middleware
 app.use(cors(corsOptions));

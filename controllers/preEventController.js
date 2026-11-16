@@ -1,6 +1,13 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const pool = require('../config/database');
+const {
+  containsWebLink,
+  isEventOverHourlyCap,
+  checkRsvpVolume,
+  EVENT_BUSY_MESSAGE,
+  NAME_LINK_MESSAGE
+} = require('../utils/rsvpProtection');
 const { uploadEventFlyer, deleteEventFlyer } = require('../utils/supabaseStorage');
 const { sendRsvpQrEmail, sendRsvpQrEmailBatch } = require('../utils/emailService');
 const { normalizeCustomFieldSchema, validateCustomResponses } = require('../utils/customFields');
@@ -538,6 +545,11 @@ const validateRsvpPayload = (fields, customFormSchema = [], formData = {}, virtu
     const value = cleanText(formData[field], maxLength);
     if (isRequired(field) && !value) {
       throw new Error(`${RSVP_FIELD_LABELS[field]} is required.`);
+    }
+
+    // Names appear in the QR email, so a link here could be used to send scams from Ingather.
+    if (field === 'fullName' && value && containsWebLink(value)) {
+      throw new Error(NAME_LINK_MESSAGE);
     }
 
     if (field === 'sex' && value && !['Male', 'Female'].includes(value)) {
@@ -1391,7 +1403,15 @@ exports.submitPublicRsvp = async (req, res) => {
       preEvent.rsvp_field_config || {}
     );
 
+    // Security: one event can take only so many public RSVPs an hour (RSVP_EVENT_HOURLY_CAP).
+    if (await isEventOverHourlyCap(preEvent.id)) {
+      return res.status(429).json({ error: EVENT_BUSY_MESSAGE, code: 'RSVP_BUSY' });
+    }
+
     const rsvp = await insertPreEventRsvp(preEvent, payload, 'public');
+
+    // Unusual volume alerts the organiser and the Ingather team. It never pauses emails.
+    checkRsvpVolume(preEvent);
 
     // The spot is saved, so answer the guest now. Making the QR and emailing it can take
     // several seconds (image upload + email provider); waiting for it made slow connections
@@ -1430,7 +1450,7 @@ exports.submitPublicRsvp = async (req, res) => {
       });
     }
 
-    const isValidationError = /required|valid email|valid http|age must|valid gender|invalid option|select how/i.test(error.message || '');
+    const isValidationError = /required|valid email|valid http|age must|valid gender|invalid option|select how|web links/i.test(error.message || '');
     if (isValidationError) {
       return res.status(400).json({ error: error.message });
     }
@@ -1486,7 +1506,7 @@ exports.createManualRsvp = async (req, res) => {
       return res.status(409).json({ error: 'This email has already secured access for this event.' });
     }
 
-    const isValidationError = /required|valid email|valid http|age must|valid gender|invalid option|select how/i.test(error.message || '');
+    const isValidationError = /required|valid email|valid http|age must|valid gender|invalid option|select how|web links/i.test(error.message || '');
     if (isValidationError) {
       return res.status(400).json({ error: error.message, customErrors: error.customErrors || null });
     }

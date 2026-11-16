@@ -458,7 +458,7 @@ const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerNa
               <div style="padding-top: 12px; font-family: ${EMAIL_FONT}; font-size: 16px; font-weight: 600; color: #111111;">Show this at the entrance</div>
               <div style="padding-top: 4px; font-family: ${EMAIL_FONT}; font-size: 13px; line-height: 1.5; color: #6B6B6B;">An usher scans it to check you in. It works once, so don't share it.</div>
               ${checkinToken ? `
-              <div style="padding-top: 14px; font-family: ${EMAIL_FONT}; font-size: 12px; color: #6B6B6B;">Backup code if scanning fails</div>
+              <div style="padding-top: 14px; font-family: ${EMAIL_FONT}; font-size: 12px; color: #6B6B6B;">Your pass code, for fast check-in or if scanning fails</div>
               <div style="padding-top: 4px;">
                 <span style="display: inline-block; padding: 6px 14px; background: #FFF8F3; border: 1px dashed #E8590C; border-radius: 10px; font-family: ${EMAIL_FONT}; font-size: 20px; font-weight: 700; letter-spacing: 0.16em; color: #111111;">${escapeHtml(checkinToken)}</span>
               </div>` : ''}

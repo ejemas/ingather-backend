@@ -78,6 +78,22 @@ const sponsorClickDeviceLimiter = createRateLimiter({
   message: 'This device is opening sponsor links too quickly. Please wait a moment and try again.'
 });
 
+// Fast-track asks for an email and a pass code. These limits stop anyone trying codes in bulk
+// while leaving room for a whole hall of guests on the same church Wi-Fi.
+const fastTrackDeviceLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: parsePositiveInteger(process.env.FAST_TRACK_DEVICE_LIMIT, 8),
+  keyGenerator: (req) => `fast-track:program:${getProgramId(req)}:device:${getDeviceFingerprint(req)}`,
+  message: 'Too many tries from this phone. Wait a few minutes, or fill in the check-in form instead.'
+});
+
+const fastTrackIpLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: parsePositiveInteger(process.env.FAST_TRACK_IP_LIMIT, 300),
+  keyGenerator: (req) => `fast-track:program:${getProgramId(req)}:ip:${getClientIp(req)}`,
+  message: 'Too many tries from this network. Wait a few minutes, or fill in the check-in form instead.'
+});
+
 const scanReadLimiters = [scanReadIpLimiter, scanReadProgramLimiter];
 const scanWriteLimiters = [scanWriteIpLimiter, scanWriteProgramLimiter, scanWriteDeviceLimiter];
 const sponsorClickLimiters = [sponsorClickIpLimiter, sponsorClickSponsorLimiter, sponsorClickDeviceLimiter];
@@ -92,7 +108,7 @@ router.post('/program/:programId', ...scanWriteLimiters, scanController.scanQR);
 router.post('/program/:programId/form', ...scanWriteLimiters, scanController.submitFormData);
 
 // Fast-track a pre-registered RSVP attendee (public)
-router.post('/program/:programId/fast-track', ...scanWriteLimiters, scanController.submitFastTrackRsvp);
+router.post('/program/:programId/fast-track', ...scanWriteLimiters, fastTrackDeviceLimiter, fastTrackIpLimiter, scanController.submitFastTrackRsvp);
 
 // Submit proxy attendee check-in (public)
 router.post('/program/:programId/proxy', ...scanWriteLimiters, scanController.submitProxyAttendee);

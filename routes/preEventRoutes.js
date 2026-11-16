@@ -43,8 +43,32 @@ router.get(
   preEventController.getPublicPreEvent
 );
 
+// Public RSVP form (security update, Nov 2026). Generous enough for a church on one Wi-Fi network,
+// tight enough to stop a script: 40 RSVPs per network per event every 10 minutes, 60 across all events.
+// Each event also has an hourly cap, checked in the controller (RSVP_EVENT_HOURLY_CAP).
+const rsvpPositiveInt = (value, fallback) => {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+};
+const rsvpClientIp = (req) => req.ip || req.socket?.remoteAddress || 'unknown';
+const RSVP_TOO_FAST = 'Too many RSVPs from this network. Please wait a few minutes and try again.';
+const publicRsvpEventLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: rsvpPositiveInt(process.env.RSVP_NETWORK_EVENT_LIMIT, 40),
+  keyGenerator: (req) => `rsvp-submit:event:${String(req.params.slug || '').slice(0, 200)}:ip:${rsvpClientIp(req)}`,
+  message: RSVP_TOO_FAST
+});
+const publicRsvpNetworkLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: rsvpPositiveInt(process.env.RSVP_NETWORK_LIMIT, 60),
+  keyGenerator: (req) => `rsvp-submit:ip:${rsvpClientIp(req)}`,
+  message: RSVP_TOO_FAST
+});
+
 router.post(
   '/public/:slug/rsvps',
+  publicRsvpEventLimiter,
+  publicRsvpNetworkLimiter,
   [
     param('slug').isLength({ min: 3 }).withMessage('Invalid RSVP link'),
     body('formData').optional().isObject().withMessage('RSVP form data must be an object'),

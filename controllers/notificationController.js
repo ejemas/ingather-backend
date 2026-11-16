@@ -14,6 +14,8 @@ exports.getNotifications = async (req, res) => {
        FROM notifications n
        LEFT JOIN notification_reads nr
          ON nr.notification_id = n.id AND nr.church_id = $1
+       -- Broadcasts to everyone, plus alerts meant only for this organisation.
+       WHERE (n.church_id IS NULL OR n.church_id = $1)
        ORDER BY n.created_at DESC`,
       [churchId]
     );
@@ -44,7 +46,8 @@ exports.getUnreadCount = async (req, res) => {
     const result = await pool.query(
       `SELECT COUNT(*) AS unread
        FROM notifications n
-       WHERE NOT EXISTS (
+       WHERE (n.church_id IS NULL OR n.church_id = $1)
+         AND NOT EXISTS (
          SELECT 1 FROM notification_reads nr
          WHERE nr.notification_id = n.id AND nr.church_id = $1
        )`,
@@ -71,7 +74,8 @@ exports.markAllRead = async (req, res) => {
       `INSERT INTO notification_reads (notification_id, church_id)
        SELECT n.id, $1
        FROM notifications n
-       WHERE NOT EXISTS (
+       WHERE (n.church_id IS NULL OR n.church_id = $1)
+         AND NOT EXISTS (
          SELECT 1 FROM notification_reads nr
          WHERE nr.notification_id = n.id AND nr.church_id = $1
        )`,

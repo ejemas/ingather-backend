@@ -239,27 +239,23 @@ const buildAttendeeStats = async (db, programId) => {
   };
 };
 
+// Fast-track sends back only what the welcome screen needs: the guest's name (for the greeting and
+// their personal flyer) and whether they are a first-timer (for the first-timer message).
+// Phone, address, age and form answers never leave the server.
 const mapFastTrackAttendee = (attendee) => ({
-  id: attendee.id,
   fullName: attendee.full_name || '',
-  emailAddress: attendee.email_address || '',
-  school: attendee.school || '',
-  linkUrl: attendee.link_url || '',
-  textareaResponse: attendee.textarea_response || '',
-  phoneNumber: attendee.phone_number || '',
-  address: attendee.address || '',
-  firstTimer: Boolean(attendee.first_timer),
-  department: attendee.department || '',
-  fellowship: attendee.fellowship || '',
-  age: attendee.age || '',
-  sex: attendee.sex || '',
-  status: attendee.status || 'checked_in',
-  registrationType: attendee.registration_type || 'rsvp',
-  attendanceMode: attendee.attendance_mode || 'physical',
-  checkedInAt: attendee.checked_in_at || attendee.scan_time,
-  customResponses: attendee.custom_responses || {},
-  scanTime: attendee.scan_time
+  firstTimer: Boolean(attendee.first_timer)
 });
+
+// RSVP pass codes: 8 characters from the RSVP email (dashes and spaces ignored).
+const normalizeRsvpPassCode = (value) => String(value || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+const RSVP_PASS_CODE_PATTERN = /^[A-Z0-9]{8}$/;
+const rsvpPassCodeHashes = (code) => [
+  crypto.createHash('sha256').update(normalizeRsvpPassCode(code)).digest('hex'),
+  crypto.createHash('sha256').update(String(code || '')).digest('hex')
+];
+// One message for every miss, so it never tells anyone whether a person registered.
+const FAST_TRACK_NO_MATCH = 'We could not match that email and pass code. Check the RSVP email for your pass code, or fill in the check-in form instead.';
 
 const hashToPercentageBucket = (programId, deviceFingerprint) => {
   const hash = crypto
@@ -660,9 +656,14 @@ exports.submitFastTrackRsvp = async (req, res) => {
     const { programId } = req.params;
     const { deviceFingerprint } = req.body;
     const emailAddress = normalizeCollectedEmail(req.body.emailAddress);
+    const passCode = normalizeRsvpPassCode(req.body.passCode);
 
     if (!isValidCollectedEmail(emailAddress)) {
       return res.status(400).json({ error: 'A valid email address is required.' });
+    }
+
+    if (!RSVP_PASS_CODE_PATTERN.test(passCode)) {
+      return res.status(400).json({ error: 'Enter the 8-character pass code from your RSVP email.', passCodeRequired: true });
     }
 
     await client.query('BEGIN');
@@ -717,17 +718,18 @@ exports.submitFastTrackRsvp = async (req, res) => {
        JOIN pre_events pe ON pe.id = per.pre_event_id
        WHERE pe.program_id = $1
          AND per.email_address = $2
+         AND per.checkin_token_hash = ANY($3::text[])
        ORDER BY pe.event_date DESC, per.created_at DESC
        LIMIT 1
        FOR UPDATE OF per`,
-      [programId, emailAddress]
+      [programId, emailAddress, rsvpPassCodeHashes(passCode)]
     );
 
     if (rsvpResult.rows.length === 0) {
       await client.query('ROLLBACK');
       transactionStarted = false;
       return res.status(404).json({
-        error: 'No pre-registration was found for this email. Please complete the full check-in form.',
+        error: FAST_TRACK_NO_MATCH,
         fastTrackNotFound: true
       });
     }

@@ -400,7 +400,8 @@ const getUnreadCountForChurch = async (churchId) => {
   const result = await pool.query(
     `SELECT COUNT(*) AS unread
      FROM notifications n
-     WHERE NOT EXISTS (
+     WHERE (n.church_id IS NULL OR n.church_id = $1)
+       AND NOT EXISTS (
        SELECT 1 FROM notification_reads nr
        WHERE nr.notification_id = n.id AND nr.church_id = $1
      )`,

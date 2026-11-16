@@ -48,6 +48,11 @@ test('public RSVP sends and persists its QR without touching the quota ledger', 
       };
     }
 
+    // Security update: the hourly per-event count (cap and unusual-activity alert).
+    if (statement.includes("registration_source = 'public'") && statement.includes('COUNT(*)')) {
+      return { rows: [{ n: 0 }] };
+    }
+
     if (statement.includes('INSERT INTO pre_event_rsvps')) {
       assert.equal(params[17], 'public');
       return { rows: [rsvp] };
@@ -171,6 +176,11 @@ test('a repeat RSVP with the same email gets a clear "already registered" answer
         }]
       };
     }
+    // Security update: the hourly per-event count (cap and unusual-activity alert).
+    if (statement.includes("registration_source = 'public'") && statement.includes('COUNT(*)')) {
+      return { rows: [{ n: 0 }] };
+    }
+
     if (statement.includes('INSERT INTO pre_event_rsvps')) {
       const duplicate = new Error('duplicate key value violates unique constraint');
       duplicate.code = '23505';
