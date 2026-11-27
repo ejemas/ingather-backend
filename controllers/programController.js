@@ -1413,11 +1413,24 @@ exports.updateProgram = async (req, res) => {
       return res.status(400).json({ error: 'End time must be after the start time.', field: 'endTime' });
     }
 
-    const trackingMode = locked ? existing.tracking_mode : (body.trackingMode === 'collect-data' ? 'collect-data' : 'count-only');
+    // One exception to the lock: a Count only event can switch to Collect data even after check-ins
+    // (one way only), so names can be collected and an RSVP form linked mid-event. Check-ins so far
+    // stay in the total; guests who check in from now on fill in the form. The form is set in the
+    // same save. Collect data never switches back, since that would drop the names collected.
+    const switchingToCollect = locked
+      && existing.tracking_mode === 'count-only'
+      && body.trackingMode === 'collect-data';
+    const formLocked = locked && !switchingToCollect;
+    const trackingMode = switchingToCollect
+      ? 'collect-data'
+      : (locked ? existing.tracking_mode : (body.trackingMode === 'collect-data' ? 'collect-data' : 'count-only'));
     const collect = trackingMode === 'collect-data';
-    let dataFields = locked ? (existing.data_fields || {}) : (collect ? { ...(body.dataFields || {}) } : {});
-    const dataFieldConfig = locked ? normalizeFieldConfig(existing.data_field_config || {}) : normalizeFieldConfig(body.dataFieldConfig || {});
-    const customFormSchema = locked ? (existing.custom_form_schema || []) : (collect ? normalizeCustomFieldSchema(body.customFormSchema || []) : []);
+    let dataFields = formLocked ? (existing.data_fields || {}) : (collect ? { ...(body.dataFields || {}) } : {});
+    const dataFieldConfig = formLocked ? normalizeFieldConfig(existing.data_field_config || {}) : normalizeFieldConfig(body.dataFieldConfig || {});
+    const customFormSchema = formLocked ? (existing.custom_form_schema || []) : (collect ? normalizeCustomFieldSchema(body.customFormSchema || []) : []);
+    if (switchingToCollect && !Object.values(dataFields).some(Boolean) && customFormSchema.length === 0) {
+      return res.status(400).json({ error: 'Add at least one field for guests to fill in, such as Full Name.', field: 'dataFields' });
+    }
 
     const flyerType = normalizeFlyerType(body.flyerType);
     const personalizedConfig = normalizePersonalizedFlyerConfig(body.personalizedFlyerConfig || {});
@@ -1426,7 +1439,7 @@ exports.updateProgram = async (req, res) => {
         return res.status(400).json({ error: 'The personalized flyer needs Collect details, since it uses names.', field: 'messages' });
       }
       if (!dataFields.fullName) {
-        if (locked) {
+        if (formLocked) {
           return res.status(400).json({ error: "The personalized flyer needs guests' names, but this form doesn't ask for them and can't change now.", field: 'messages' });
         }
         dataFields = { ...dataFields, fullName: true };
