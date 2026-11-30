@@ -392,13 +392,21 @@ const formatEmailEventDate = (eventDate) => {
   };
 };
 
-const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerName, venueName, city, qrImageUrl, checkinLink, checkinToken, bannerUrl }) => {
+const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerName, venueName, city, qrImageUrl, checkinLink, checkinToken, bannerUrl, ticketTier }) => {
   const guest = String(attendeeName || '').trim();
   const firstName = guest.split(/\s+/)[0] || 'there';
   const organizer = String(organizerName || '').trim() || 'Your event organizer';
   const title = String(eventTitle || '').trim() || 'your event';
   const { date, time } = formatEmailEventDate(eventDate);
   const venue = [venueName, city].filter(Boolean).join(', ');
+  // Ticket type badge (VIP, Front Row ...). Colours come from a fixed palette, never from free text.
+  const tierName = String(ticketTier?.name || '').trim();
+  const tierBg = /^#[0-9A-F]{6}$/i.test(String(ticketTier?.bg || '')) ? ticketTier.bg : '#ECEBE9';
+  const tierFg = /^#[0-9A-F]{6}$/i.test(String(ticketTier?.fg || '')) ? ticketTier.fg : '#3F3A36';
+  const tierBadge = tierName ? `
+              <div style="padding-top: 10px;">
+                <span style="display: inline-block; padding: 5px 12px; background: ${tierBg}; border-radius: 999px; font-family: ${EMAIL_FONT}; font-size: 13px; line-height: 16px; font-weight: 700; letter-spacing: 0.02em; color: ${tierFg};">${escapeHtml(tierName)}</span>
+              </div>` : '';
 
   const detail = (label, value) => `
     <td valign="top" width="50%" style="width: 50%; padding: 0 6px 14px 0;">
@@ -427,7 +435,9 @@ const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerNa
                 <div style="padding: 14px 16px; background: #FAFAF9; border: 1px solid #F0F0EE; border-radius: 14px; font-family: ${EMAIL_FONT}; font-size: 13px; line-height: 1.55; color: #5A5A5A;">Your QR image could not be attached, but the button below and your backup code still work at check-in.</div>`;
 
   const body = `
-    ${headingBlock(`Hi ${escapeHtml(firstName)}, your check-in QR is ready.`)}
+    ${headingBlock(tierName
+      ? `Hi ${escapeHtml(firstName)}, your ${escapeHtml(tierName)} pass is ready.`
+      : `Hi ${escapeHtml(firstName)}, your check-in QR is ready.`)}
     ${textBlock(`Bring this QR code to <strong style="color: #111111;">${escapeHtml(title)}</strong>. ${escapeHtml(organizer)} will scan it at the entrance to check you in quickly.`)}
     <tr>
       <td align="center" class="ig-pass-wrap" style="padding: 6px 20px 18px;">
@@ -436,14 +446,15 @@ const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerNa
           <tr>
             <td bgcolor="#2B2420" class="ig-pass-px" style="padding: 16px 18px; background: #2B2420; border-radius: ${safeBannerUrl ? '0' : '24px 24px 0 0'};">
               <div style="font-family: ${EMAIL_FONT}; font-size: 12px; line-height: 16px; color: #F1E6DD;">${escapeHtml(organizer)}</div>
-              <div style="font-family: ${EMAIL_FONT}; font-size: 21px; line-height: 26px; font-weight: 600; letter-spacing: -0.02em; color: #FFFFFF;">${escapeHtml(title)}</div>
+              <div style="font-family: ${EMAIL_FONT}; font-size: 21px; line-height: 26px; font-weight: 600; letter-spacing: -0.02em; color: #FFFFFF;">${escapeHtml(title)}</div>${tierBadge}
             </td>
           </tr>
           <tr>
             <td class="ig-pass-px" style="padding: 18px 18px 4px;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>${detail('Guest', guest || 'Guest')}${detail('Date', date)}</tr>
-                <tr>${detail('Time', time || 'See event details')}${detail('Venue', venue || 'See event details')}</tr>
+                <tr>${detail('Time', time || 'See event details')}${detail('Venue', venue || 'See event details')}</tr>${tierName ? `
+                <tr>${detail('Ticket', tierName)}<td width="50%" style="width: 50%;"></td></tr>` : ''}
               </table>
             </td>
           </tr>
@@ -518,6 +529,67 @@ const sendPasswordResetEmail = async (email, otp) => {
   return result;
 };
 
+// Cities (Nov 2026): an HQ invites someone to lead one of its cities on Ingather.
+const buildCityLeadInviteEmailHtml = ({ email, hqName, cityName, inviteLink }) => {
+  const body = `
+    ${headingBlock(`Lead <span style="display: inline-block; padding: 0 6px 2px; background: #FFF1E7; border: 1px solid #FAD4BB; border-radius: 8px; color: #E8590C;">${escapeHtml(cityName)}</span> for ${escapeHtml(hqName)}`)}
+    ${textBlock(`${escapeHtml(hqName)} has made you the lead for <strong style="color: #111111;">${escapeHtml(cityName)}</strong> on Ingather. You get your own dashboard to run RSVP pages, live events and check-in for your city.`)}
+    ${textBlock(`${escapeHtml(hqName)} can see your city's numbers and can help edit your events.`, { size: 14, color: '#6B6B6B' })}
+    <tr>
+      <td class="ig-px" style="padding: 4px 28px 14px;">${renderEmailButton(inviteLink, 'Set your password')}</td>
+    </tr>
+    ${textBlock(`This link expires in 14 days and can only be used once. You'll sign in with <strong style="color: #111111;">${escapeHtml(email)}</strong>.`, { size: 13, color: '#6B6B6B', padding: '0 28px 18px' })}
+    ${textBlock(`Button not working? Copy this link into your browser:<br><a href="${escapeHtml(inviteLink)}" style="color: #C84B07; word-break: break-all;">${escapeHtml(inviteLink)}</a>`, { size: 12, color: '#6B6B6B', padding: '0 28px 24px' })}`;
+
+  return renderEmailLayout({
+    title: `You're the ${cityName} lead for ${hqName}`,
+    preheader: `Set your password to open your ${cityName} dashboard. This link expires in 14 days.`,
+    tag: 'City lead',
+    body,
+    footer: `You received this because ${hqName} added you as a city lead on Ingather. If you weren't expecting it, you can ignore this email.`
+  });
+};
+
+// Cities (Nov 2026): an HQ invites an existing Ingather account to join it as a city.
+const buildCityJoinInviteEmailHtml = ({ hqName, cityName, workspaceName, reviewLink }) => {
+  const body = `
+    ${headingBlock(`${escapeHtml(hqName)} invited you to join as <span style="display: inline-block; padding: 0 6px 2px; background: #FFF1E7; border: 1px solid #FAD4BB; border-radius: 8px; color: #E8590C;">${escapeHtml(cityName)}</span>`)}
+    ${textBlock(`${escapeHtml(hqName)} wants <strong style="color: #111111;">${escapeHtml(workspaceName)}</strong> to become its ${escapeHtml(cityName)} city on Ingather.`)}
+    ${textBlock(`If you accept, ${escapeHtml(hqName)} can see your events and RSVPs and can edit them, and guests will see your name as "${escapeHtml(hqName)} · ${escapeHtml(cityName)}". You keep your account and your data, and you can leave at any time.`, { size: 14, color: '#6B6B6B' })}
+    <tr>
+      <td class="ig-px" style="padding: 4px 28px 14px;">${renderEmailButton(reviewLink, 'Review the invite')}</td>
+    </tr>
+    ${textBlock('Nothing changes until you accept. The invite expires in 14 days.', { size: 13, color: '#6B6B6B', padding: '0 28px 24px' })}`;
+
+  return renderEmailLayout({
+    title: `${hqName} invited you to join as ${cityName}`,
+    preheader: 'Review the invite in your Ingather dashboard. Nothing changes until you accept.',
+    tag: 'City invite',
+    body,
+    footer: `You received this because ${hqName} invited your Ingather account to join it.`
+  });
+};
+
+const sendCityLeadInviteEmail = async ({ email, hqName, cityName, inviteLink }) => {
+  const result = await sendZeptoMailEmail({
+    to: email,
+    subject: `You're the ${cityName} lead for ${hqName}`,
+    html: buildCityLeadInviteEmailHtml({ email, hqName, cityName, inviteLink })
+  });
+  if (!result.sent) console.error('City lead invite email error:', result.reason);
+  return result;
+};
+
+const sendCityJoinInviteEmail = async ({ email, hqName, cityName, workspaceName, reviewLink }) => {
+  const result = await sendZeptoMailEmail({
+    to: email,
+    subject: `${hqName} invited you to join as ${cityName}`,
+    html: buildCityJoinInviteEmailHtml({ hqName, cityName, workspaceName, reviewLink })
+  });
+  if (!result.sent) console.error('City join invite email error:', result.reason);
+  return result;
+};
+
 const sendWaitlistInviteEmail = async ({ email, firstName, inviteLink }) => {
   const result = await sendZeptoMailEmail({
     to: email,
@@ -565,7 +637,9 @@ const sendSigninAlertEmail = async ({ email, workspaceName, deviceLabel, time, r
 const buildRsvpQrEmailPayload = (details) => ({
   to: details.email,
   recipientName: details.attendeeName,
-  subject: `Your check-in QR for ${details.eventTitle}`,
+  subject: details.ticketTier?.name
+    ? `Your ${String(details.ticketTier.name).trim()} pass for ${details.eventTitle}`
+    : `Your check-in QR for ${details.eventTitle}`,
   html: buildRsvpQrEmailHtml(details)
 });
 
@@ -758,6 +832,10 @@ module.exports = {
   sendRsvpQrEmail,
   sendRsvpQrEmailBatch,
   sendWaitlistInviteEmail,
+  buildCityLeadInviteEmailHtml,
+  buildCityJoinInviteEmailHtml,
+  sendCityLeadInviteEmail,
+  sendCityJoinInviteEmail,
   buildHelpTeamEmailHtml,
   buildHelpReceiptEmailHtml,
   buildHelpReplyEmailHtml,

@@ -78,6 +78,7 @@ const preEventRoutes = require('./routes/preEventRoutes');
 const waitlistRoutes = require('./routes/waitlistRoutes');
 const rsvpScannerRoutes = require('./routes/rsvpScannerRoutes');
 const helpRoutes = require('./routes/helpRoutes');
+const cityRoutes = require('./routes/cityRoutes');
 
 // API Routes
 app.get('/', (req, res) => {
@@ -113,6 +114,7 @@ app.use('/api/pre-events', preEventRoutes);
 app.use('/api/waitlist', waitlistRoutes);
 app.use('/api/rsvp-scanner', rsvpScannerRoutes);
 app.use('/api/help', helpRoutes);
+app.use('/api/cities', cityRoutes);
 
 // Socket.io connection
 io.on('connection', (socket) => {

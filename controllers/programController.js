@@ -1,6 +1,7 @@
 const pool = require('../config/database');
 const QRCode = require('qrcode');
 const crypto = require('crypto');
+const { resolveTicketTier } = require('../utils/ticketTiers');
 const { uploadEventFlyer, deleteEventFlyer } = require('../utils/supabaseStorage');
 const { normalizeCustomFieldSchema, validateCustomResponses } = require('../utils/customFields');
 
@@ -799,8 +800,10 @@ const checkInRsvpForProgram = async ({ programId, churchId, token, io }) => {
 
     const tokenHash = hashNormalizedRsvpCheckinToken(normalizedToken);
     const legacyTokenHash = hashRsvpCheckinToken(normalizedToken);
+    // to_jsonb(pe) reads the page's ticket types without naming the column, so check-in keeps
+    // working even before the ticket types database update has been run.
     const rsvpResult = await client.query(
-      `SELECT per.*
+      `SELECT per.*, to_jsonb(pe)->'ticket_tiers' AS pe_ticket_tiers
        FROM pre_event_rsvps per
        JOIN pre_events pe ON pe.id = per.pre_event_id
        WHERE pe.program_id = $1
@@ -816,8 +819,14 @@ const checkInRsvpForProgram = async ({ programId, churchId, token, io }) => {
     }
 
     const rsvp = rsvpResult.rows[0];
+    // The guest's ticket type (VIP, Front Row ...) for the scanner, or null.
+    const ticketTier = resolveTicketTier(rsvp.pe_ticket_tiers, rsvp.ticket_tier);
     if (rsvp.status === 'checked_in') {
-      throw createHttpError(409, 'This RSVP has already checked in.', { alreadyCheckedIn: true });
+      throw createHttpError(409, 'This RSVP has already checked in.', {
+        alreadyCheckedIn: true,
+        ticketTier,
+        guestName: rsvp.full_name || ''
+      });
     }
 
     const duplicateResult = await client.query(
@@ -826,7 +835,11 @@ const checkInRsvpForProgram = async ({ programId, churchId, token, io }) => {
     );
 
     if (duplicateResult.rows.length > 0) {
-      throw createHttpError(409, 'This RSVP has already checked in.', { alreadyCheckedIn: true });
+      throw createHttpError(409, 'This RSVP has already checked in.', {
+        alreadyCheckedIn: true,
+        ticketTier,
+        guestName: rsvp.full_name || ''
+      });
     }
 
     const checkedInAt = new Date();
@@ -920,6 +933,7 @@ const checkInRsvpForProgram = async ({ programId, churchId, token, io }) => {
     return {
       success: true,
       attendee,
+      ticketTier,
       totalScans,
       sharedDeviceCheckins,
       ...stats
@@ -2133,7 +2147,9 @@ exports.checkInRsvpQr = async (req, res) => {
     console.error('RSVP QR check-in error:', error);
     return res.status(error.status || 500).json({
       error: error.publicMessage || 'Server error checking in RSVP QR.',
-      alreadyCheckedIn: Boolean(error.alreadyCheckedIn)
+      alreadyCheckedIn: Boolean(error.alreadyCheckedIn),
+      ticketTier: error.ticketTier || null,
+      guestName: error.alreadyCheckedIn ? (error.guestName || '') : undefined
     });
   }
 };
@@ -2238,7 +2254,9 @@ exports.publicRsvpScannerCheckIn = async (req, res) => {
     console.error('Public RSVP scanner check-in error:', error);
     return res.status(error.status || 500).json({
       error: error.publicMessage || 'Server error checking in RSVP QR.',
-      alreadyCheckedIn: Boolean(error.alreadyCheckedIn)
+      alreadyCheckedIn: Boolean(error.alreadyCheckedIn),
+      ticketTier: error.ticketTier || null,
+      guestName: error.alreadyCheckedIn ? (error.guestName || '') : undefined
     });
   }
 };

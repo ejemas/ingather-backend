@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const pool = require('../config/database');
 const { notePasswordChanged } = require('../utils/sessionGuard');
+const { getCityLock, renameCitiesForHq } = require('../utils/cities');
 const {
   generateOTP,
   sendDeviceCodeEmail,
@@ -573,9 +574,15 @@ const removeStoredLogo = (churchId, logoUrl) => {
 exports.updateChurch = async (req, res) => {
   try {
     const churchId = req.churchId;
-    const churchName = cleanProfileText(req.body.churchName, 120);
-    const branchName = cleanProfileText(req.body.branchName, 120);
+    let churchName = cleanProfileText(req.body.churchName, 120);
+    let branchName = cleanProfileText(req.body.branchName, 120);
     const location = cleanProfileText(req.body.location, 200);
+    // A city keeps the name its HQ gave it ("Tribe by 360 · Warri"); only HQ can change it.
+    const cityLock = await getCityLock(churchId);
+    if (cityLock) {
+      churchName = cityLock.church_name;
+      branchName = cityLock.branch_name;
+    }
     const { logoUrl } = req.body;
 
     const fieldErrors = {};
@@ -611,6 +618,9 @@ exports.updateChurch = async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Church not found' });
     }
+
+    // An HQ's cities show "HQ name · City", so they follow a new HQ name. Never fails the save.
+    if (!cityLock) await renameCitiesForHq(churchId, result.rows[0].church_name);
 
     res.json({
       message: 'Workspace information updated successfully',

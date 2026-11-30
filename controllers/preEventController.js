@@ -18,6 +18,14 @@ const {
   validateRsvpImportRows
 } = require('../utils/rsvpImport');
 const {
+  normalizeTierName,
+  sanitizeTiers,
+  resolveTicketTier,
+  validateTierInput,
+  mergeImportedTierNames,
+  MAX_TIERS
+} = require('../utils/ticketTiers');
+const {
   QR_EMAIL_BATCH_LIMIT,
   completeQrEmailBatch,
   completeQrEmailSend,
@@ -239,6 +247,7 @@ const mapPreEvent = (row, extras = {}) => ({
   rsvpFieldConfig: normalizeFieldConfig(row.rsvp_field_config || {}),
   customFormSchema: normalizeCustomFieldSchema(row.custom_form_schema || []),
   communityLinks: normalizeCommunityLinks(row.community_links || []),
+  ticketTiers: sanitizeTiers(row.ticket_tiers),
   virtualAttendanceEnabled: row.virtual_attendance_enabled === true,
   slug: row.slug,
   publicUrl: getPublicRsvpUrl(row.slug),
@@ -267,6 +276,9 @@ const mapRsvp = (row) => ({
   textareaResponse: row.textarea_response || '',
   organization: row.organization || '',
   ticketType: row.ticket_type || '',
+  // The ticket type the organiser gave this guest (import, manual add or edit). Separate from the
+  // optional "Ticket Type" question on the public form above, which guests fill in themselves.
+  ticketTier: row.ticket_tier || '',
   address: row.address || '',
   firstTimer: Boolean(row.first_timer),
   department: row.department || '',
@@ -330,7 +342,8 @@ const sendCheckinQrForRsvp = async ({ preEvent, rsvp, token }) => {
       qrImageUrl,
       checkinLink,
       checkinToken,
-      bannerUrl: preEvent.banner_url || null
+      bannerUrl: preEvent.banner_url || null,
+      ticketTier: resolveTicketTier(preEvent.ticket_tiers, rsvp.ticket_tier)
     });
 
     if (!emailResult.sent) {
@@ -405,7 +418,8 @@ const prepareImportedQrEmail = async (preEvent, rsvp) => {
         qrImageUrl: uploadedQr.flyerUrl,
         checkinLink,
         checkinToken,
-        bannerUrl: preEvent.banner_url || null
+        bannerUrl: preEvent.banner_url || null,
+        ticketTier: resolveTicketTier(preEvent.ticket_tiers, rsvp.ticket_tier)
       }
     };
   } catch (error) {
@@ -841,6 +855,17 @@ exports.importPreEventRsvps = async (req, res) => {
     let duplicateCount = validation.duplicateCount;
     let candidates = validation.validRows;
 
+    // Ticket types (optional). Rows can carry one; rows without get the default type, if chosen.
+    const defaultTicketType = normalizeTierName(req.body.defaultTicketType);
+    if (defaultTicketType.length > 60) {
+      await client.query('ROLLBACK');
+      transactionStarted = false;
+      return res.status(400).json({ error: 'The default ticket type can be up to 60 characters.' });
+    }
+    const usesTicketTypes = Boolean(defaultTicketType) || candidates.some(row => row.ticketTier);
+    const updateExistingTicketTypes = usesTicketTypes && req.body.updateExistingTicketTypes === true;
+    let existingToRetype = [];
+
     if (candidates.length > 0) {
       const existingResult = await client.query(
         `SELECT email_address
@@ -853,6 +878,10 @@ exports.importPreEventRsvps = async (req, res) => {
 
       candidates = candidates.filter((row) => {
         if (!existingEmails.has(row.emailAddress)) return true;
+        if (updateExistingTicketTypes && (row.ticketTier || defaultTicketType)) {
+          existingToRetype.push(row);
+          return false;
+        }
         duplicateCount += 1;
         errors.push({
           sourceRow: row.sourceRow,
@@ -864,22 +893,75 @@ exports.importPreEventRsvps = async (req, res) => {
       });
     }
 
+    let ticketTypesCreated = [];
+    let ticketTypesUpdated = 0;
+    if (usesTicketTypes) {
+      const tierRow = await client.query(
+        'SELECT ticket_tiers FROM pre_events WHERE id = $1 FOR UPDATE',
+        [req.params.id]
+      );
+      const merged = mergeImportedTierNames(
+        tierRow.rows[0]?.ticket_tiers,
+        [...candidates, ...existingToRetype].map(row => row.ticketTier || defaultTicketType)
+      );
+      candidates = candidates.map(row => ({ ...row, ticketTier: merged.canonical(row.ticketTier || defaultTicketType) }));
+      existingToRetype = existingToRetype.map(row => ({ ...row, ticketTier: merged.canonical(row.ticketTier || defaultTicketType) }));
+      ticketTypesCreated = merged.created;
+      if (merged.created.length > 0) {
+        await client.query(
+          'UPDATE pre_events SET ticket_tiers = $1::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+          [JSON.stringify(merged.tiers), req.params.id]
+        );
+      }
+
+      // Guests already on the list: only their ticket type changes, nothing else.
+      for (let index = 0; index < existingToRetype.length; index += RSVP_IMPORT_CHUNK_SIZE) {
+        const chunk = existingToRetype.slice(index, index + RSVP_IMPORT_CHUNK_SIZE);
+        const updateResult = await client.query(
+          `UPDATE pre_event_rsvps per
+           SET ticket_tier = imported.ticket_tier,
+               updated_at = CURRENT_TIMESTAMP
+           FROM UNNEST($2::text[], $3::text[]) AS imported(email_address, ticket_tier)
+           WHERE per.pre_event_id = $1
+             AND LOWER(per.email_address) = imported.email_address
+           RETURNING per.id`,
+          [req.params.id, chunk.map(row => row.emailAddress), chunk.map(row => row.ticketTier)]
+        );
+        ticketTypesUpdated += updateResult.rowCount;
+      }
+    }
+
     let importedCount = 0;
     for (let index = 0; index < candidates.length; index += RSVP_IMPORT_CHUNK_SIZE) {
       const chunk = candidates.slice(index, index + RSVP_IMPORT_CHUNK_SIZE);
-      const insertResult = await client.query(
-        `INSERT INTO pre_event_rsvps
-         (pre_event_id, full_name, email_address, status, registration_type, registration_source)
-         SELECT $1, imported.full_name, imported.email_address, 'pre_registered', 'rsvp', 'import'
-         FROM UNNEST($2::text[], $3::text[]) AS imported(full_name, email_address)
-         ON CONFLICT (pre_event_id, email_address) DO NOTHING
-         RETURNING email_address`,
-        [
-          req.params.id,
-          chunk.map(row => row.fullName),
-          chunk.map(row => row.emailAddress)
-        ]
-      );
+      const insertResult = usesTicketTypes
+        ? await client.query(
+          `INSERT INTO pre_event_rsvps
+           (pre_event_id, full_name, email_address, ticket_tier, status, registration_type, registration_source)
+           SELECT $1, imported.full_name, imported.email_address, imported.ticket_tier, 'pre_registered', 'rsvp', 'import'
+           FROM UNNEST($2::text[], $3::text[], $4::text[]) AS imported(full_name, email_address, ticket_tier)
+           ON CONFLICT (pre_event_id, email_address) DO NOTHING
+           RETURNING email_address`,
+          [
+            req.params.id,
+            chunk.map(row => row.fullName),
+            chunk.map(row => row.emailAddress),
+            chunk.map(row => row.ticketTier || null)
+          ]
+        )
+        : await client.query(
+          `INSERT INTO pre_event_rsvps
+           (pre_event_id, full_name, email_address, status, registration_type, registration_source)
+           SELECT $1, imported.full_name, imported.email_address, 'pre_registered', 'rsvp', 'import'
+           FROM UNNEST($2::text[], $3::text[]) AS imported(full_name, email_address)
+           ON CONFLICT (pre_event_id, email_address) DO NOTHING
+           RETURNING email_address`,
+          [
+            req.params.id,
+            chunk.map(row => row.fullName),
+            chunk.map(row => row.emailAddress)
+          ]
+        );
 
       const insertedEmails = new Set(insertResult.rows.map(row => normalizeEmail(row.email_address)));
       importedCount += insertedEmails.size;
@@ -904,12 +986,18 @@ exports.importPreEventRsvps = async (req, res) => {
         received: validation.received,
         imported: importedCount,
         invalid: validation.invalidCount,
-        duplicates: duplicateCount
+        duplicates: duplicateCount,
+        ticketTypesCreated: ticketTypesCreated.length,
+        ticketTypesUpdated
       },
+      ticketTypesCreated,
       errors
     });
   } catch (error) {
     if (transactionStarted) await client.query('ROLLBACK');
+    if (error.statusCode === 400) {
+      return res.status(400).json({ error: `${error.message} No rows were added.` });
+    }
     console.error('Pre-event RSVP import error:', error);
     return res.status(500).json({ error: 'Unable to import attendees. No rows were added.' });
   } finally {
@@ -1475,7 +1563,23 @@ exports.createManualRsvp = async (req, res) => {
       preEvent.rsvp_field_config || {}
     );
 
+    // Optional ticket type chosen by the organiser (checked before anything is saved).
+    const manualTierId = req.body.ticketTierId ? String(req.body.ticketTierId) : null;
+    const manualTier = manualTierId
+      ? sanitizeTiers(preEvent.ticket_tiers).find(tier => tier.id === manualTierId)
+      : null;
+    if (manualTierId && !manualTier) {
+      return res.status(400).json({ error: 'That ticket type no longer exists. Refresh and try again.' });
+    }
+
     let rsvp = await insertPreEventRsvp(preEvent, payload, 'manual');
+    if (manualTier) {
+      const withTier = await pool.query(
+        'UPDATE pre_event_rsvps SET ticket_tier = $1 WHERE id = $2 RETURNING *',
+        [manualTier.name, rsvp.id]
+      );
+      rsvp = withTier.rows[0] || rsvp;
+    }
     let qrEmail = { sent: false };
     const shouldSendQrEmail = req.body.sendQrEmail !== false;
 
@@ -1564,6 +1668,193 @@ exports.resendRsvpQrEmail = async (req, res) => {
   }
 };
 
+// ---------- Ticket types (Nov 2026) ----------
+// Organisers name their own types (Regular, VIP, Front Row ...). Each change runs in a transaction
+// with the RSVP page row locked, so two people editing at once cannot lose each other's changes.
+const withLockedTicketTiers = async (churchId, preEventId, work) => {
+  const client = await pool.connect();
+  let transactionStarted = false;
+  try {
+    await client.query('BEGIN');
+    transactionStarted = true;
+    const result = await client.query(
+      'SELECT id, ticket_tiers FROM pre_events WHERE id = $1 AND church_id = $2 FOR UPDATE',
+      [preEventId, churchId]
+    );
+    if (result.rows.length === 0) {
+      throw Object.assign(new Error('Pre-event not found.'), { statusCode: 404 });
+    }
+    const tiers = sanitizeTiers(result.rows[0].ticket_tiers);
+    const outcome = await work(client, tiers);
+    await client.query(
+      'UPDATE pre_events SET ticket_tiers = $1::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+      [JSON.stringify(outcome.tiers), preEventId]
+    );
+    await client.query('COMMIT');
+    transactionStarted = false;
+    return outcome;
+  } catch (error) {
+    if (transactionStarted) await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+const sendTicketTierError = (res, error, fallback) => {
+  if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+  console.error(`${fallback}:`, error);
+  return res.status(500).json({ error: `${fallback}. Please try again.` });
+};
+
+// Guests per ticket type, plus how many have checked in.
+const countGuestsByTier = async (preEventId) => {
+  const result = await pool.query(
+    `SELECT LOWER(ticket_tier) AS tier_key,
+            COUNT(*)::int AS guests,
+            COUNT(*) FILTER (WHERE status = 'checked_in')::int AS checked_in
+     FROM pre_event_rsvps
+     WHERE pre_event_id = $1 AND ticket_tier IS NOT NULL
+     GROUP BY LOWER(ticket_tier)`,
+    [preEventId]
+  );
+  return result.rows;
+};
+
+// POST /api/pre-events/:id/ticket-tiers { name, color, note }
+exports.createTicketTier = async (req, res) => {
+  try {
+    const outcome = await withLockedTicketTiers(req.churchId, req.params.id, async (client, tiers) => {
+      if (tiers.length >= MAX_TIERS) {
+        throw Object.assign(new Error(`An RSVP page can have up to ${MAX_TIERS} ticket types.`), { statusCode: 400 });
+      }
+      const clean = validateTierInput(req.body || {}, tiers);
+      const tier = { id: crypto.randomBytes(4).toString('hex'), ...clean };
+      return { tiers: [...tiers, tier], tier };
+    });
+    return res.status(201).json({ ticketTiers: outcome.tiers, ticketTier: outcome.tier });
+  } catch (error) {
+    return sendTicketTierError(res, error, 'Could not add the ticket type');
+  }
+};
+
+// PUT /api/pre-events/:id/ticket-tiers/:tierId { name?, color?, note? }
+// Renaming a type renames it for every guest who holds it.
+exports.updateTicketTier = async (req, res) => {
+  try {
+    const outcome = await withLockedTicketTiers(req.churchId, req.params.id, async (client, tiers) => {
+      const current = tiers.find(tier => tier.id === req.params.tierId);
+      if (!current) throw Object.assign(new Error('That ticket type no longer exists.'), { statusCode: 404 });
+      const clean = validateTierInput({
+        name: req.body?.name ?? current.name,
+        color: req.body?.color ?? current.color,
+        note: req.body?.note ?? current.note
+      }, tiers, current.id);
+      let guestsRenamed = 0;
+      if (clean.name !== current.name) {
+        const renamed = await client.query(
+          `UPDATE pre_event_rsvps
+           SET ticket_tier = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE pre_event_id = $2 AND LOWER(ticket_tier) = LOWER($3)`,
+          [clean.name, req.params.id, current.name]
+        );
+        guestsRenamed = renamed.rowCount;
+      }
+      const updated = { ...current, ...clean };
+      return { tiers: tiers.map(tier => (tier.id === current.id ? updated : tier)), tier: updated, guestsRenamed };
+    });
+    return res.json({ ticketTiers: outcome.tiers, ticketTier: outcome.tier, guestsRenamed: outcome.guestsRenamed });
+  } catch (error) {
+    return sendTicketTierError(res, error, 'Could not update the ticket type');
+  }
+};
+
+// DELETE /api/pre-events/:id/ticket-tiers/:tierId?moveTo=<tierId>
+// Guests holding the deleted type move to another type, or to no type. This is also how two
+// similar types ("Front Row", "front-row ticket") are merged into one.
+exports.deleteTicketTier = async (req, res) => {
+  try {
+    const outcome = await withLockedTicketTiers(req.churchId, req.params.id, async (client, tiers) => {
+      const current = tiers.find(tier => tier.id === req.params.tierId);
+      if (!current) throw Object.assign(new Error('That ticket type no longer exists.'), { statusCode: 404 });
+      const moveToId = String(req.query.moveTo || '').trim();
+      const target = moveToId ? tiers.find(tier => tier.id === moveToId && tier.id !== current.id) : null;
+      if (moveToId && !target) {
+        throw Object.assign(new Error('Choose a ticket type that still exists to move these guests to.'), { statusCode: 400 });
+      }
+      const moved = await client.query(
+        `UPDATE pre_event_rsvps
+         SET ticket_tier = $1, updated_at = CURRENT_TIMESTAMP
+         WHERE pre_event_id = $2 AND LOWER(ticket_tier) = LOWER($3)`,
+        [target ? target.name : null, req.params.id, current.name]
+      );
+      return { tiers: tiers.filter(tier => tier.id !== current.id), guestsMoved: moved.rowCount, movedTo: target ? target.name : null };
+    });
+    return res.json({ ticketTiers: outcome.tiers, guestsMoved: outcome.guestsMoved, movedTo: outcome.movedTo });
+  } catch (error) {
+    return sendTicketTierError(res, error, 'Could not delete the ticket type');
+  }
+};
+
+// PUT /api/pre-events/:id/ticket-tiers/order { ids: [...] } — display order.
+exports.reorderTicketTiers = async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    const outcome = await withLockedTicketTiers(req.churchId, req.params.id, async (client, tiers) => {
+      const byId = new Map(tiers.map(tier => [tier.id, tier]));
+      const ordered = ids.filter(id => byId.has(id)).map(id => byId.get(id));
+      const rest = tiers.filter(tier => !ids.includes(tier.id));
+      return { tiers: [...ordered, ...rest] };
+    });
+    return res.json({ ticketTiers: outcome.tiers });
+  } catch (error) {
+    return sendTicketTierError(res, error, 'Could not reorder the ticket types');
+  }
+};
+
+// GET /api/pre-events/:id/ticket-tiers — types with guest and check-in counts.
+exports.getTicketTiers = async (req, res) => {
+  try {
+    const preEvent = await getOwnedPreEventRow(req.churchId, req.params.id);
+    if (!preEvent) return res.status(404).json({ error: 'Pre-event not found.' });
+    const tiers = sanitizeTiers(preEvent.ticket_tiers);
+    const counts = new Map((await countGuestsByTier(preEvent.id)).map(row => [row.tier_key, row]));
+    return res.json({
+      ticketTiers: tiers.map(tier => ({
+        ...tier,
+        guests: counts.get(tier.name.toLowerCase())?.guests || 0,
+        checkedIn: counts.get(tier.name.toLowerCase())?.checked_in || 0
+      }))
+    });
+  } catch (error) {
+    return sendTicketTierError(res, error, 'Could not load the ticket types');
+  }
+};
+
+// PUT /api/pre-events/:id/rsvps/:rsvpId/ticket-tier { tierId | null }
+// The guest keeps the same QR pass; the scanner shows the new type from now on.
+exports.setRsvpTicketTier = async (req, res) => {
+  try {
+    const preEvent = await getOwnedPreEventRow(req.churchId, req.params.id);
+    if (!preEvent) return res.status(404).json({ error: 'Pre-event not found.' });
+    const tiers = sanitizeTiers(preEvent.ticket_tiers);
+    const tierId = req.body?.tierId ? String(req.body.tierId) : null;
+    const tier = tierId ? tiers.find(item => item.id === tierId) : null;
+    if (tierId && !tier) return res.status(400).json({ error: 'That ticket type no longer exists. Refresh and try again.' });
+    const result = await pool.query(
+      `UPDATE pre_event_rsvps
+       SET ticket_tier = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND pre_event_id = $3
+       RETURNING *`,
+      [tier ? tier.name : null, req.params.rsvpId, preEvent.id]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'RSVP record not found.' });
+    return res.json({ rsvp: mapRsvp(result.rows[0]) });
+  } catch (error) {
+    return sendTicketTierError(res, error, 'Could not change the ticket type');
+  }
+};
+
 // Exported for unit tests.
 exports.validateRsvpPayload = validateRsvpPayload;
 
@@ -1584,6 +1875,8 @@ exports.getPublicRsvpPass = async (req, res) => {
 
     const result = await pool.query(
       `SELECT per.full_name, per.attendance_mode, per.status, per.checked_in_at,
+              to_jsonb(per)->>'ticket_tier' AS ticket_tier,
+              to_jsonb(pe)->'ticket_tiers' AS ticket_tiers,
               pe.title, pe.event_date, pe.venue_name, pe.city, pe.banner_url, pe.slug,
               pe.virtual_attendance_enabled, c.church_name,
               p.is_active AS program_is_active
@@ -1601,9 +1894,12 @@ exports.getPublicRsvpPass = async (req, res) => {
     }
 
     const row = result.rows[0];
+    // The guest sees their ticket type's name and colour; the usher note stays with the ushers.
+    const tier = resolveTicketTier(row.ticket_tiers, row.ticket_tier);
     return res.json({
       pass: {
         guestName: row.full_name || '',
+        ticketTier: tier ? { name: tier.name, color: tier.color, bg: tier.bg, fg: tier.fg } : null,
         attendanceMode: row.attendance_mode || null,
         checkedIn: row.status === 'checked_in',
         checkedInAt: row.checked_in_at,

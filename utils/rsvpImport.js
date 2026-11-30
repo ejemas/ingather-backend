@@ -1,3 +1,5 @@
+const { normalizeTierName, MAX_TIER_NAME } = require('./ticketTiers');
+
 const MAX_RSVP_IMPORT_ROWS = 5000;
 const RSVP_IMPORT_CHUNK_SIZE = 500;
 
@@ -35,12 +37,15 @@ const validateRsvpImportRows = (rows) => {
       : index + 2;
     const fullName = normalizeImportName(row?.fullName);
     const emailAddress = normalizeImportEmail(row?.emailAddress);
+    // Optional ticket type from the organiser's file (Regular, VIP, Front Row ...).
+    const ticketTier = normalizeTierName(row?.ticketType);
 
     let reason = '';
     if (!fullName) reason = 'Full Name is required.';
     else if (fullName.length > 255) reason = 'Full Name must be 255 characters or fewer.';
     else if (!emailAddress) reason = 'Email Address is required.';
     else if (!isValidImportEmail(emailAddress)) reason = 'Enter a valid email address.';
+    else if (ticketTier.length > MAX_TIER_NAME) reason = `Ticket type must be ${MAX_TIER_NAME} characters or fewer.`;
 
     if (reason) {
       invalidCount += 1;
@@ -60,7 +65,7 @@ const validateRsvpImportRows = (rows) => {
     }
 
     seenEmails.add(emailAddress);
-    validRows.push({ sourceRow, fullName, emailAddress });
+    validRows.push(ticketTier ? { sourceRow, fullName, emailAddress, ticketTier } : { sourceRow, fullName, emailAddress });
   });
 
   return {

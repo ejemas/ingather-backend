@@ -122,6 +122,21 @@ router.post(
   preEventController.resendRsvpQrEmail
 );
 
+// Ticket types (Regular, VIP, Front Row ...), set by the organiser.
+const tierIdParam = param('tierId').matches(/^[a-f0-9]{8}$/).withMessage('Invalid ticket type');
+router.get('/:id/ticket-tiers', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), validate], preEventController.getTicketTiers);
+router.post('/:id/ticket-tiers', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), validate], preEventController.createTicketTier);
+router.put('/:id/ticket-tiers/order', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), validate], preEventController.reorderTicketTiers);
+// PUT, not PATCH: the API's CORS settings allow GET, POST, PUT and DELETE only.
+router.put('/:id/ticket-tiers/:tierId', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), tierIdParam, validate], preEventController.updateTicketTier);
+router.delete('/:id/ticket-tiers/:tierId', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), tierIdParam, validate], preEventController.deleteTicketTier);
+router.put(
+  '/:id/rsvps/:rsvpId/ticket-tier',
+  auth,
+  [param('id').isInt().withMessage('Invalid pre-event ID'), param('rsvpId').isInt().withMessage('Invalid RSVP ID'), validate],
+  preEventController.setRsvpTicketTier
+);
+
 router.post(
   '/:id/rsvps/manual',
   auth,
