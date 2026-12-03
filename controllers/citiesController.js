@@ -349,12 +349,42 @@ exports.getOverview = async (req, res) => {
 
 /* ---------------- Add a city ---------------- */
 
-// POST /api/cities { cityName, email, mode: 'new' | 'existing' }
+// POST /api/cities { cityName, email, mode: 'new' | 'existing', skipLead }
+// skipLead (new city accounts only): add the city now without a lead; HQ adds the lead later
+// with "Add a lead". Until then the account has a placeholder email that can't sign in or get mail.
 exports.addCity = async (req, res) => {
   try {
     const cityName = validateCityName(req.body?.cityName);
     const email = normalizeEmail(req.body?.email);
     const mode = req.body?.mode === 'existing' ? 'existing' : 'new';
+    const skipLead = mode === 'new' && req.body?.skipLead === true;
+
+    if (skipLead) {
+      const outcome = await withTransaction(async (client) => {
+        const hq = await loadHq(client, req.churchId, { lock: true });
+        await assertRoomForCity(client, hq.id);
+        await assertCityNameFree(client, hq.id, cityName);
+        const passwordHash = await hashPassword(unusablePassword());
+        // The no-lead email needs the new id, so insert with a unique temporary one, then set it.
+        const inserted = await client.query(
+          `INSERT INTO churches (church_name, branch_name, email, password, location, logo_url, organization_type,
+                                 is_verified, parent_church_id, city_name, city_origin, city_joined_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $9, 'created', NOW())
+           RETURNING id`,
+          [cityPublicName(hq.church_name, cityName), cityName, noLeadEmail(`new-${hq.id}`), passwordHash, cityName,
+            hq.logo_url || null, hq.organization_type || null, hq.id, cityName]
+        );
+        const cityId = inserted.rows[0].id;
+        await client.query('UPDATE churches SET email = $1 WHERE id = $2', [noLeadEmail(cityId), cityId]);
+        await logCityActivity({ hqId: hq.id, cityId, action: `Added ${cityName} without a lead`, db: client });
+        return { cityId };
+      });
+      return res.status(201).json({
+        message: `${cityName} added. Add its lead any time from the city's menu.`,
+        cityId: outcome.cityId
+      });
+    }
+
     if (!isValidEmail(email)) throw httpError(400, "Enter the lead's email address.");
 
     if (mode === 'new') {
