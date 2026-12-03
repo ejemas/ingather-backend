@@ -3,6 +3,7 @@ const express = require('express');
 const auth = require('../middleware/auth');
 const createRateLimiter = require('../middleware/rateLimit');
 const citiesController = require('../controllers/citiesController');
+const cityPickerController = require('../controllers/cityPickerController');
 
 const router = express.Router();
 
@@ -28,6 +29,10 @@ router.get('/status', auth, citiesController.getStatus);
 router.post('/join-invites/:inviteId/accept', auth, hqWriteLimiter, citiesController.acceptJoinInvite);
 router.post('/join-invites/:inviteId/decline', auth, hqWriteLimiter, citiesController.declineJoinInvite);
 router.post('/leave', auth, hqWriteLimiter, citiesController.leaveHq);
+
+// HQ: City picker on one of its own RSVP pages (sends each guest to their city's RSVP page).
+router.get('/picker/:preEventId', auth, cityPickerController.getSetup);
+router.put('/picker/:preEventId', auth, hqWriteLimiter, cityPickerController.saveSetup);
 
 // HQ.
 router.get('/', auth, citiesController.getOverview);

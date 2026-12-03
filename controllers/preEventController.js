@@ -12,6 +12,7 @@ const { uploadEventFlyer, deleteEventFlyer } = require('../utils/supabaseStorage
 const { sendRsvpQrEmail, sendRsvpQrEmailBatch } = require('../utils/emailService');
 const { normalizeCustomFieldSchema, validateCustomResponses } = require('../utils/customFields');
 const { normalizeCommunityLinks } = require('../utils/communityLinks');
+const { getPublicCityPicker } = require('../utils/cityPicker');
 const {
   MAX_RSVP_IMPORT_ROWS,
   RSVP_IMPORT_CHUNK_SIZE,
@@ -1360,7 +1361,11 @@ exports.getPublicPreEvent = async (req, res) => {
       return res.status(404).json({ error: 'RSVP page not found.' });
     }
 
-    return res.json({ preEvent: mapPreEvent(result.rows[0]) });
+    const preEvent = mapPreEvent(result.rows[0]);
+    // City picker: an HQ page can send each guest to their city's RSVP page. Never fails the page.
+    const cityPicker = await getPublicCityPicker(result.rows[0].id);
+    if (cityPicker) preEvent.cityPicker = cityPicker;
+    return res.json({ preEvent });
   } catch (error) {
     console.error('Get public pre-event error:', error);
     return res.status(500).json({ error: 'Server error fetching RSVP page.' });
