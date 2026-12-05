@@ -115,6 +115,8 @@ app.use('/api/waitlist', waitlistRoutes);
 app.use('/api/rsvp-scanner', rsvpScannerRoutes);
 app.use('/api/help', helpRoutes);
 app.use('/api/cities', cityRoutes);
+// Public intern certificate checks for the hidden page /verify.
+app.use('/api/certificates', require('./routes/certificateRoutes'));
 
 // Socket.io connection
 io.on('connection', (socket) => {

@@ -14,6 +14,7 @@ const help = require('../controllers/adminHelpController');
 const broadcasts = require('../controllers/adminBroadcastsController');
 const team = require('../controllers/adminTeamController');
 const activity = require('../controllers/adminActivityController');
+const interns = require('../controllers/adminInternsController');
 
 const router = express.Router();
 
@@ -34,7 +35,7 @@ router.use(cors({
     return callback(null, false);
   },
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'X-Admin-CSRF'],
+  allowedHeaders: ['Content-Type', 'X-Admin-CSRF', 'X-File-Name'],
   exposedHeaders: ['Content-Disposition'],
   credentials: true,
   maxAge: 600
@@ -125,6 +126,24 @@ router.post('/join', signIn, team.acceptInvite);
 // Activity log: the owner only. Read only; nothing here can change or remove an entry.
 router.get('/activity', requireAdmin, requireRole('owner'), activity.listActivity);
 router.get('/activity/export', requireAdmin, requireRole('owner'), activity.exportActivity);
+
+// Interns: certificates that employers check on ingather.app/verify. Locked for admins (helpers).
+// Viewers can look; only owners can add, change, revoke or delete.
+const internChanges = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 60, keyGenerator: (req) => `admin-interns:${req.ip || 'unknown'}`, message: 'Too many changes at once. Wait a few minutes and try again.' });
+// The certificate file is sent as the request body itself (PDF, PNG or JPEG, up to 5 MB).
+const certificateBody = (req, res, next) => express.raw({ type: () => true, limit: '5mb' })(req, res, (error) => {
+  if (!error) return next();
+  if (error.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too large. Use one under 5 MB.' });
+  return res.status(400).json({ error: 'Could not read that file. Please try again.' });
+});
+router.get('/interns', requireAdmin, requireRole('viewer'), requireSection('interns'), interns.listInterns);
+router.post('/interns', requireAdmin, requireRole('owner'), internChanges, interns.createIntern);
+router.get('/interns/:id/file', requireAdmin, requireRole('viewer'), requireSection('interns'), interns.getFile);
+router.put('/interns/:id/file', requireAdmin, requireRole('owner'), internChanges, certificateBody, interns.uploadFile);
+router.post('/interns/:id/file/remove', requireAdmin, requireRole('owner'), internChanges, interns.removeFile);
+router.post('/interns/:id/revoke', requireAdmin, requireRole('owner'), internChanges, interns.setRevoked);
+router.post('/interns/:id/delete', requireAdmin, requireRole('owner'), internChanges, interns.deleteIntern);
+router.post('/interns/:id', requireAdmin, requireRole('owner'), internChanges, interns.updateIntern);
 
 router.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
