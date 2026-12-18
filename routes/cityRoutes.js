@@ -5,6 +5,7 @@ const createRateLimiter = require('../middleware/rateLimit');
 const citiesController = require('../controllers/citiesController');
 const cityPickerController = require('../controllers/cityPickerController');
 const cityExportController = require('../controllers/cityExportController');
+const cityRsvpsController = require('../controllers/cityRsvpsController');
 
 const router = express.Router();
 
@@ -19,6 +20,12 @@ const exportLimiter = createRateLimiter({
   max: 30,
   keyGenerator: (req) => `cities-export:${req.churchId || req.ip}`,
   message: 'Too many exports in a short time. Please wait a few minutes and try again.'
+});
+const listLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  keyGenerator: (req) => `cities-rsvps:${req.churchId || req.ip}`,
+  message: 'Too many searches in a short time. Please wait a few minutes and try again.'
 });
 const leadInviteLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -43,6 +50,9 @@ router.put('/picker/:preEventId', auth, hqWriteLimiter, cityPickerController.sav
 
 // HQ: every city's RSVPs in one download (read-only).
 router.get('/export', auth, exportLimiter, cityExportController.getExport);
+
+// HQ: every city's RSVPs in one list on the Cities page, a page at a time (view-only).
+router.get('/rsvps', auth, listLimiter, cityRsvpsController.listRsvps);
 
 // HQ.
 router.get('/', auth, citiesController.getOverview);
