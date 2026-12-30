@@ -99,6 +99,7 @@ const describeCityAction = (method, baseUrl, path) => {
     if (/\/resend-qr$/.test(p)) return 'Sent a QR pass';
     if (/\/send-imported-qr-batch$/.test(p)) return 'Sent QR passes';
     if (/ticket-tier/.test(p)) return 'Changed ticket types';
+    if (/\/flyer$/.test(p)) return 'Changed the attending flyer';
     return 'Changed an RSVP page';
   }
   return 'Made a change';

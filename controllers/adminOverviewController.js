@@ -2,6 +2,7 @@
 // (no guest names, emails or phone numbers). Results are kept for 5 minutes so opening
 // the dashboard many times does not add load to the live database.
 const pool = require('../config/database');
+const { ticketsReady, mondayStart, loadEventMoney } = require('../utils/ticketSales');
 
 const CACHE_MS = 5 * 60 * 1000;
 const RANGES = { '7d': 7, '30d': 30, '90d': 90, all: null };
@@ -316,13 +317,29 @@ const getOverview = async (req, res) => {
 
 // GET /api/admin/summary: small counts for the side menu badges.
 let summaryCache = null;
+// Organisers to pay for sales up to last Sunday night, plus refunds to send and bank changes to check (menu badge).
+const countPayoutsWaiting = async () => {
+  if (!(await ticketsReady())) return 0;
+  const totals = new Map();
+  (await loadEventMoney(pool, { salesBefore: mondayStart() })).forEach((event) => totals.set(event.churchId, (totals.get(event.churchId) || 0) + event.due));
+  const refunds = await pool.query("SELECT COUNT(*)::int AS n FROM ticket_refunds WHERE status = 'to_send'");
+  const changes = await pool.query("SELECT COUNT(*)::int AS n FROM ticket_bank_changes WHERE status = 'waiting'");
+  return [...totals.values()].filter((due) => due > 0).length + refunds.rows[0].n + changes.rows[0].n;
+};
+
 const getSummary = async (req, res) => {
   if (summaryCache && summaryCache.expires > Date.now()) return res.json(summaryCache.data);
   const [waitlist, help] = await Promise.all([
     safe('summary.waitlist', `SELECT COUNT(*)::int AS n FROM waitlist_leads WHERE status = 'pending'`),
     safe('summary.help', `SELECT COUNT(*)::int AS n FROM help_tickets WHERE status = 'waiting'`)
   ]);
-  const data = { waitlistPending: n(waitlist), helpWaiting: n(help), updatedAt: new Date().toISOString() };
+  let payoutsWaiting = 0;
+  try {
+    payoutsWaiting = await countPayoutsWaiting();
+  } catch (error) {
+    console.error('Admin payouts count failed:', error.message);
+  }
+  const data = { waitlistPending: n(waitlist), helpWaiting: n(help), payoutsWaiting, updatedAt: new Date().toISOString() };
   summaryCache = { data, expires: Date.now() + 60 * 1000 };
   return res.json(data);
 };

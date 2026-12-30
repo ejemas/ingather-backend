@@ -394,13 +394,23 @@ exports.verifyOtp = async (req, res) => {
       return res.status(400).json({ error: 'Invalid OTP code' });
     }
 
-    // Mark as verified and clear OTP
-    await pool.query(
-      'UPDATE churches SET is_verified = true, otp_code = NULL, otp_expires_at = NULL, otp_attempts = 0, otp_purpose = NULL WHERE email = $1',
+    // Mark as verified and clear OTP. Only the first use of a code counts.
+    const verified = await pool.query(
+      `UPDATE churches SET is_verified = true, otp_code = NULL, otp_expires_at = NULL, otp_attempts = 0, otp_purpose = NULL
+        WHERE email = $1 AND is_verified = false
+        RETURNING *`,
       [normalizedEmail]
     );
+    if (verified.rows.length === 0) {
+      return res.status(400).json({ error: 'Email is already verified' });
+    }
 
-    res.json({ message: 'Email verified successfully! You can now login.' });
+    // They just proved the email is theirs, so they go straight to their dashboard.
+    res.json({
+      message: 'Email verified successfully!',
+      token: signLoginToken(verified.rows[0], false),
+      church: mapChurchProfile(verified.rows[0])
+    });
   } catch (error) {
     console.error('Verify OTP error:', error);
     res.status(500).json({ error: 'Server error during verification' });

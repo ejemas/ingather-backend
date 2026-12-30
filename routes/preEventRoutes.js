@@ -1,6 +1,7 @@
 const express = require('express');
 const { body, param } = require('express-validator');
 const preEventController = require('../controllers/preEventController');
+const attendeeFlyerController = require('../controllers/attendeeFlyerController');
 const auth = require('../middleware/auth');
 const validate = require('../middleware/validation');
 const createRateLimiter = require('../middleware/rateLimit');
@@ -76,6 +77,17 @@ router.post(
   ],
   preEventController.submitPublicRsvp
 );
+
+// "I'll be attending" flyers (Dec 2026). The count carries no guest details.
+const flyerMadeLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 120,
+  keyGenerator: (req) => `flyer-made:${String(req.params.slug || '').slice(0, 200)}:ip:${rsvpClientIp(req)}`,
+  message: 'Too many tries. Please wait a few minutes.'
+});
+router.post('/public/:slug/flyer/made', flyerMadeLimiter, attendeeFlyerController.countMade);
+router.get('/:id/flyer', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), validate], attendeeFlyerController.getFlyer);
+router.put('/:id/flyer', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), validate], attendeeFlyerController.saveFlyer);
 
 router.post('/', auth, preEventValidators, validate, preEventController.createPreEvent);
 router.get('/', auth, preEventController.getPreEvents);

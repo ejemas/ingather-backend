@@ -117,6 +117,12 @@ app.use('/api/help', helpRoutes);
 app.use('/api/cities', cityRoutes);
 // Public intern certificate checks for the hidden page /verify.
 app.use('/api/certificates', require('./routes/certificateRoutes'));
+// Plans and payments with Nomba (Dec 2026).
+app.use('/api/billing', require('./routes/billingRoutes'));
+require('./controllers/billingController').startPaymentReconciler();
+// Ticket sales (Dec 2026).
+app.use('/api/tickets', require('./routes/ticketRoutes'));
+require('./controllers/ticketController').startTicketChecks();
 
 // Socket.io connection
 io.on('connection', (socket) => {

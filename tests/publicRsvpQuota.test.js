@@ -69,6 +69,13 @@ test('public RSVP sends and persists its QR without touching the quota ledger', 
       };
     }
 
+    // Plans (Dec 2026): a Free account with room to spare.
+    if (statement.includes('SELECT id, parent_church_id FROM churches')) return { rows: [{ id: 7, parent_church_id: null }] };
+    if (statement.includes('FROM billing_event_plans') && !statement.includes('LEFT JOIN')) return { rows: [] };
+    if (statement.includes('FROM billing_account_plans')) return { rows: [{ ends_at: null }] };
+    if (statement.includes('LEFT JOIN billing_event_plans')) return { rows: [] };
+    if (statement.includes('COUNT(*)::int AS total FROM pre_event_rsvps')) return { rows: [{ total: 0 }] };
+
     throw new Error(`Unexpected pool query: ${statement}`);
   };
 
@@ -186,6 +193,13 @@ test('a repeat RSVP with the same email gets a clear "already registered" answer
       duplicate.code = '23505';
       throw duplicate;
     }
+    // Plans (Dec 2026): a Free account with room to spare.
+    if (statement.includes('SELECT id, parent_church_id FROM churches')) return { rows: [{ id: 7, parent_church_id: null }] };
+    if (statement.includes('FROM billing_event_plans') && !statement.includes('LEFT JOIN')) return { rows: [] };
+    if (statement.includes('FROM billing_account_plans')) return { rows: [{ ends_at: null }] };
+    if (statement.includes('LEFT JOIN billing_event_plans')) return { rows: [] };
+    if (statement.includes('COUNT(*)::int AS total FROM pre_event_rsvps')) return { rows: [{ total: 0 }] };
+
     throw new Error(`Unexpected pool query: ${statement}`);
   };
 

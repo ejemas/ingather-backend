@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const pool = require('../config/database');
+const { safeCheckGuestRoom, organiserLimitMessage, PUBLIC_FULL_MESSAGE } = require('../utils/billingPlans');
+const { getPublicFlyer, getDesignPath } = require('./attendeeFlyerController');
 const {
   containsWebLink,
   isEventOverHourlyCap,
@@ -23,9 +25,19 @@ const {
   sanitizeTiers,
   resolveTicketTier,
   validateTierInput,
+  validateSaleInput,
+  hasPrice,
   mergeImportedTierNames,
   MAX_TIERS
 } = require('../utils/ticketTiers');
+const {
+  MAX_PER_ORDER,
+  priceTicket,
+  ticketsReady,
+  getSettings: getTicketSettings,
+  countByTier,
+  hasPaidOrders
+} = require('../utils/ticketSales');
 const {
   QR_EMAIL_BATCH_LIMIT,
   completeQrEmailBatch,
@@ -269,7 +281,10 @@ const mapPreEvent = (row, extras = {}) => ({
 const mapRsvp = (row) => ({
   id: row.id,
   preEventId: row.pre_event_id,
-  emailAddress: row.email_address,
+  // Bought tickets are emailed to the buyer, so that is the address to show and use.
+  emailAddress: row.ticket_email || row.email_address,
+  // What this guest's ticket cost, or null for an RSVP.
+  ticketPrice: row.ticket_price ?? null,
   fullName: row.full_name || '',
   phoneNumber: row.phone_number || '',
   school: row.school || '',
@@ -333,7 +348,8 @@ const sendCheckinQrForRsvp = async ({ preEvent, rsvp, token }) => {
     }
 
     const emailResult = await sendRsvpQrEmail({
-      email: rsvp.email_address,
+      email: rsvp.ticket_email || rsvp.email_address,
+      isTicket: Boolean(rsvp.ticket_item_id),
       attendeeName: rsvp.full_name,
       eventTitle: preEvent.title,
       eventDate: preEvent.event_date,
@@ -655,10 +671,35 @@ const describeCreateError = (error) => {
   return { status: 500, error: 'We could not create the page. Please try again.' };
 };
 
+// Tickets chosen while creating the page: [{ name, price, quantity, description }]. Checked before
+// anything is saved. Returns null when the page is an ordinary free RSVP page.
+const TICKET_COLOR_ORDER = ['blue', 'gold', 'purple', 'green', 'orange', 'red', 'black', 'grey'];
+const readNewTickets = async (ticketing) => {
+  if (!ticketing || ticketing.selling !== true) return null;
+  const fail = (message) => Object.assign(new Error(message), { ticketing: true });
+  if (!(await ticketsReady())) throw fail('Ticket sales are not switched on yet. Choose Free RSVP for now.');
+  const list = Array.isArray(ticketing.tiers) ? ticketing.tiers : [];
+  if (list.length === 0) throw fail('Add at least one ticket.');
+  if (list.length > MAX_TIERS) throw fail(`An event page can have up to ${MAX_TIERS} ticket types.`);
+  const tiers = [];
+  list.forEach((item, index) => {
+    try {
+      const clean = validateTierInput({ name: item?.name, color: TICKET_COLOR_ORDER[index % TICKET_COLOR_ORDER.length], note: '' }, tiers);
+      if (!hasPrice(item)) throw new Error(`Type a price for ${clean.name}. Use 0 for a free ticket.`);
+      const sale = validateSaleInput({ price: item.price, quantity: item.quantity, onSale: true, description: item.description });
+      tiers.push({ id: crypto.randomBytes(4).toString('hex'), ...clean, ...sale });
+    } catch (error) {
+      throw fail(error.message);
+    }
+  });
+  return { tiers, feePayer: ticketing.feePayer === 'organiser' ? 'organiser' : 'guest' };
+};
+
 exports.createPreEvent = async (req, res) => {
   let uploadedBanner = null;
 
   try {
+    const newTickets = await readNewTickets(req.body.ticketing);
     const title = cleanText(req.body.title, 255);
     const eventDate = parseEventDate(req.body.eventDate);
     const description = cleanText(req.body.description, 5000);
@@ -734,13 +775,36 @@ exports.createPreEvent = async (req, res) => {
       ]
     );
 
-    return res.status(201).json({ preEvent: mapPreEvent(result.rows[0]) });
+    let created = result.rows[0];
+    if (newTickets) {
+      // If the tickets can't be saved the page goes too, so nobody is left with a free page by mistake.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        created = (await client.query(
+          'UPDATE pre_events SET ticket_tiers = $1::jsonb WHERE id = $2 RETURNING *',
+          [JSON.stringify(newTickets.tiers), created.id]
+        )).rows[0];
+        await require('./ticketController')._internals.saveSettings(client, created, { selling: true, feePayer: newTickets.feePayer });
+        await client.query('COMMIT');
+      } catch (ticketError) {
+        await client.query('ROLLBACK').catch(() => {});
+        await pool.query('DELETE FROM pre_events WHERE id = $1', [result.rows[0].id]).catch(() => {});
+        throw ticketError.statusCode ? Object.assign(ticketError, { ticketing: true }) : ticketError;
+      } finally {
+        client.release();
+      }
+    }
+
+    return res.status(201).json({ preEvent: mapPreEvent(created) });
   } catch (error) {
     if (uploadedBanner?.flyerStoragePath) {
       deleteEventFlyer(uploadedBanner.flyerStoragePath).catch(deleteError => {
         console.error('Pre-event banner cleanup failed:', deleteError.message);
       });
     }
+
+    if (error.ticketing) return res.status(error.statusCode || 400).json({ error: error.message, field: 'tickets' });
 
     const described = describeCreateError(error);
     if (described.status >= 500) console.error('Create pre-event error:', error);
@@ -892,6 +956,18 @@ exports.importPreEventRsvps = async (req, res) => {
         });
         return false;
       });
+    }
+
+    // Plans (Dec 2026): the import can't take the event past its guest limit.
+    if (candidates.length > 0) {
+      // Checked outside the import's transaction, so a missing plan table can't abort the import.
+      const planEvent = await pool.query('SELECT * FROM pre_events WHERE id = $1', [req.params.id]);
+      const room = await safeCheckGuestRoom(pool, planEvent.rows[0], candidates.length);
+      if (!room.ok) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(403).json({ error: organiserLimitMessage(room, candidates.length), code: 'PLAN_LIMIT' });
+      }
     }
 
     let ticketTypesCreated = [];
@@ -1327,7 +1403,17 @@ exports.deletePreEvent = async (req, res) => {
       return res.status(404).json({ error: 'Pre-event not found.' });
     }
 
+    if (await hasPaidOrders(pool, existing.id)) {
+      return res.status(409).json({ error: 'Tickets have been sold for this event, so it can\'t be deleted. Use Pause sales to stop new buyers.' });
+    }
+
+    const flyerDesignPath = await getDesignPath(existing.id);
     await pool.query('DELETE FROM pre_events WHERE id = $1 AND church_id = $2', [existing.id, req.churchId]);
+    if (flyerDesignPath) {
+      deleteEventFlyer(flyerDesignPath).catch(deleteError => {
+        console.error('Deleted pre-event flyer cleanup failed:', deleteError.message);
+      });
+    }
 
     if (existing.banner_storage_path) {
       deleteEventFlyer(existing.banner_storage_path).catch(deleteError => {
@@ -1340,6 +1426,28 @@ exports.deletePreEvent = async (req, res) => {
     console.error('Delete pre-event error:', error);
     return res.status(500).json({ error: 'Server error deleting pre-event.' });
   }
+};
+
+// The tickets a guest can choose from, or null when the page takes free RSVPs. Never includes the usher
+// note, how many were sold, or how many are left beyond what one order can hold.
+const getPublicTickets = async (preEvent, hasFreeRoom) => {
+  const settings = await getTicketSettings(pool, preEvent.id);
+  if (!settings.selling) return null;
+  const tiers = sanitizeTiers(preEvent.ticket_tiers).filter((tier) => hasPrice(tier) && tier.onSale);
+  const counts = await countByTier(pool, preEvent.id);
+  return {
+    maxPerOrder: MAX_PER_ORDER,
+    feePayer: settings.feePayer,
+    tiers: tiers.map((tier) => {
+      const taken = counts.get(tier.id) || { sold: 0, held: 0 };
+      const left = tier.price === 0 && !hasFreeRoom ? 0 : Math.max(0, tier.quantity - taken.sold - taken.held);
+      const { price, guestPays } = priceTicket(tier.price, settings.feePayer);
+      return {
+        id: tier.id, name: tier.name, description: tier.description || '', price, guestFee: guestPays - price,
+        soldOut: left === 0, available: Math.min(left, MAX_PER_ORDER), almostGone: left > 0 && left <= 10
+      };
+    })
+  };
 };
 
 exports.getPublicPreEvent = async (req, res) => {
@@ -1365,6 +1473,18 @@ exports.getPublicPreEvent = async (req, res) => {
     // City picker: an HQ page can send each guest to their city's RSVP page. Never fails the page.
     const cityPicker = await getPublicCityPicker(result.rows[0].id);
     if (cityPicker) preEvent.cityPicker = cityPicker;
+    // Plans (Dec 2026): tell visitors up front when the event is full. Never fails the page.
+    try {
+      const planRow = await pool.query('SELECT * FROM pre_events WHERE id = $1', [result.rows[0].id]);
+      const room = await safeCheckGuestRoom(pool, planRow.rows[0], 1);
+      const tickets = await getPublicTickets(planRow.rows[0], room.ok);
+      if (tickets) preEvent.tickets = tickets;
+      preEvent.registrationFull = !tickets && !room.ok;
+      // "I'll be attending" flyer guests can make after they RSVP (paid plans), or null.
+      preEvent.attendingFlyer = await getPublicFlyer(planRow.rows[0]);
+    } catch (planError) {
+      console.error('Public RSVP page plan check failed:', planError.message);
+    }
     return res.json({ preEvent });
   } catch (error) {
     console.error('Get public pre-event error:', error);
@@ -1488,6 +1608,11 @@ exports.submitPublicRsvp = async (req, res) => {
       return res.status(403).json({ error: 'RSVPs have closed for this event.', code: 'RSVP_ENDED' });
     }
 
+    // A page that sells tickets has no free way in.
+    if ((await getTicketSettings(pool, preEvent.id)).selling) {
+      return res.status(409).json({ error: 'This event sells tickets. Refresh the page to buy yours.', code: 'TICKETS_ONLY' });
+    }
+
     const payload = validateRsvpPayload(
       preEvent.rsvp_fields,
       preEvent.custom_form_schema || [],
@@ -1499,6 +1624,12 @@ exports.submitPublicRsvp = async (req, res) => {
     // Security: one event can take only so many public RSVPs an hour (RSVP_EVENT_HOURLY_CAP).
     if (await isEventOverHourlyCap(preEvent.id)) {
       return res.status(429).json({ error: EVENT_BUSY_MESSAGE, code: 'RSVP_BUSY' });
+    }
+
+    // Plans (Dec 2026): a full event takes no new RSVPs. Guests already registered are unaffected.
+    const room = await safeCheckGuestRoom(pool, preEvent, 1);
+    if (!room.ok) {
+      return res.status(403).json({ error: PUBLIC_FULL_MESSAGE, code: 'EVENT_FULL' });
     }
 
     const rsvp = await insertPreEventRsvp(preEvent, payload, 'public');
@@ -1575,6 +1706,11 @@ exports.createManualRsvp = async (req, res) => {
       : null;
     if (manualTierId && !manualTier) {
       return res.status(400).json({ error: 'That ticket type no longer exists. Refresh and try again.' });
+    }
+
+    const room = await safeCheckGuestRoom(pool, preEvent, 1);
+    if (!room.ok) {
+      return res.status(403).json({ error: organiserLimitMessage(room, 1), code: 'PLAN_LIMIT' });
     }
 
     let rsvp = await insertPreEventRsvp(preEvent, payload, 'manual');
@@ -1734,7 +1870,7 @@ exports.createTicketTier = async (req, res) => {
         throw Object.assign(new Error(`An RSVP page can have up to ${MAX_TIERS} ticket types.`), { statusCode: 400 });
       }
       const clean = validateTierInput(req.body || {}, tiers);
-      const tier = { id: crypto.randomBytes(4).toString('hex'), ...clean };
+      const tier = { id: crypto.randomBytes(4).toString('hex'), ...clean, ...validateSaleInput(req.body || {}) };
       return { tiers: [...tiers, tier], tier };
     });
     return res.status(201).json({ ticketTiers: outcome.tiers, ticketTier: outcome.tier });
@@ -1755,6 +1891,12 @@ exports.updateTicketTier = async (req, res) => {
         color: req.body?.color ?? current.color,
         note: req.body?.note ?? current.note
       }, tiers, current.id);
+      const sale = validateSaleInput(req.body || {}, current);
+      const taken = (await countByTier(client, req.params.id)).get(current.id);
+      if (taken?.sold && Object.keys(sale).length > 0) {
+        if (!hasPrice(sale)) throw Object.assign(new Error(`You've sold ${taken.sold} of these. Take it off sale instead of removing the price.`), { statusCode: 409 });
+        if (sale.quantity < taken.sold) throw Object.assign(new Error(`You've already sold ${taken.sold}, so there can't be fewer than that.`), { statusCode: 409 });
+      }
       let guestsRenamed = 0;
       if (clean.name !== current.name) {
         const renamed = await client.query(
@@ -1765,7 +1907,7 @@ exports.updateTicketTier = async (req, res) => {
         );
         guestsRenamed = renamed.rowCount;
       }
-      const updated = { ...current, ...clean };
+      const updated = { ...current, ...clean, ...sale };
       return { tiers: tiers.map(tier => (tier.id === current.id ? updated : tier)), tier: updated, guestsRenamed };
     });
     return res.json({ ticketTiers: outcome.tiers, ticketTier: outcome.tier, guestsRenamed: outcome.guestsRenamed });
@@ -1782,6 +1924,10 @@ exports.deleteTicketTier = async (req, res) => {
     const outcome = await withLockedTicketTiers(req.churchId, req.params.id, async (client, tiers) => {
       const current = tiers.find(tier => tier.id === req.params.tierId);
       if (!current) throw Object.assign(new Error('That ticket type no longer exists.'), { statusCode: 404 });
+      const taken = (await countByTier(client, req.params.id)).get(current.id);
+      if (taken?.sold || taken?.held) {
+        throw Object.assign(new Error(`${current.name} tickets have been bought, so this type can't be removed. Edit it and take it off sale instead.`), { statusCode: 409 });
+      }
       const moveToId = String(req.query.moveTo || '').trim();
       const target = moveToId ? tiers.find(tier => tier.id === moveToId && tier.id !== current.id) : null;
       if (moveToId && !target) {
@@ -1860,8 +2006,11 @@ exports.setRsvpTicketTier = async (req, res) => {
   }
 };
 
-// Exported for unit tests.
+// Shared with ticket sales (controllers/ticketController.js) and unit tests.
 exports.validateRsvpPayload = validateRsvpPayload;
+exports.getRsvpWindow = getRsvpWindow;
+exports.sendAndRefreshRsvpQr = sendAndRefreshRsvpQr;
+exports.generateRsvpCheckinToken = generateRsvpCheckinToken;
 
 // Public RSVP pass: the guest opens their pass from the link in their RSVP email.
 // It returns only what the pass shows. Never the guest's email, phone or answers.

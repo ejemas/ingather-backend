@@ -392,7 +392,7 @@ const formatEmailEventDate = (eventDate) => {
   };
 };
 
-const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerName, venueName, city, qrImageUrl, checkinLink, checkinToken, bannerUrl, ticketTier }) => {
+const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerName, venueName, city, qrImageUrl, checkinLink, checkinToken, bannerUrl, ticketTier, isTicket }) => {
   const guest = String(attendeeName || '').trim();
   const firstName = guest.split(/\s+/)[0] || 'there';
   const organizer = String(organizerName || '').trim() || 'Your event organizer';
@@ -435,7 +435,9 @@ const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerNa
                 <div style="padding: 14px 16px; background: #FAFAF9; border: 1px solid #F0F0EE; border-radius: 14px; font-family: ${EMAIL_FONT}; font-size: 13px; line-height: 1.55; color: #5A5A5A;">Your QR image could not be attached, but the button below and your backup code still work at check-in.</div>`;
 
   const body = `
-    ${headingBlock(tierName
+    ${headingBlock(isTicket
+      ? `${escapeHtml(tierName || 'Event')} ticket for ${escapeHtml(guest || 'your guest')}`
+      : tierName
       ? `Hi ${escapeHtml(firstName)}, your ${escapeHtml(tierName)} pass is ready.`
       : `Hi ${escapeHtml(firstName)}, your check-in QR is ready.`)}
     ${textBlock(`Bring this QR code to <strong style="color: #111111;">${escapeHtml(title)}</strong>. ${escapeHtml(organizer)} will scan it at the entrance to check you in quickly.`)}
@@ -467,7 +469,7 @@ const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerNa
             <td align="center" class="ig-pass-px" style="padding: 20px 18px 22px;">
               ${qr}
               <div style="padding-top: 12px; font-family: ${EMAIL_FONT}; font-size: 16px; font-weight: 600; color: #111111;">Show this at the entrance</div>
-              <div style="padding-top: 4px; font-family: ${EMAIL_FONT}; font-size: 13px; line-height: 1.5; color: #6B6B6B;">An usher scans it to check you in. It works once, so don't share it.</div>
+              <div style="padding-top: 4px; font-family: ${EMAIL_FONT}; font-size: 13px; line-height: 1.5; color: #6B6B6B;">${isTicket ? 'An usher scans it to check you in. It works once.' : "An usher scans it to check you in. It works once, so don't share it."}</div>
               ${checkinToken ? `
               <div style="padding-top: 14px; font-family: ${EMAIL_FONT}; font-size: 12px; color: #6B6B6B;">Your pass code, for fast check-in or if scanning fails</div>
               <div style="padding-top: 4px;">
@@ -482,14 +484,16 @@ const buildRsvpQrEmailHtml = ({ attendeeName, eventTitle, eventDate, organizerNa
     <tr>
       <td align="center" class="ig-px" style="padding: 0 28px 12px;">${renderEmailButton(checkinLink, 'Open my pass')}</td>
     </tr>` : ''}
-    ${textBlock("Each pass works once. Don't forward this email.", { size: 13, color: '#6B6B6B', padding: '0 28px 24px' })}`;
+    ${textBlock(isTicket ? `This ticket is for ${escapeHtml(guest || 'one guest')} and works once. Forward it only to them.` : "Each pass works once. Don't forward this email.", { size: 13, color: '#6B6B6B', padding: '0 28px 24px' })}`;
 
   return renderEmailLayout({
-    title: `Your check-in QR for ${title}`,
+    title: isTicket ? `Your ticket for ${title}` : `Your check-in QR for ${title}`,
     preheader: `Show this QR code at the entrance${date && date !== 'Date to be announced' ? ` on ${date}` : ''}.`,
-    tag: 'RSVP confirmed',
+    tag: isTicket ? 'Ticket confirmed' : 'RSVP confirmed',
     body,
-    footer: `You received this because you RSVP'd to an event hosted by ${organizer} on Ingather.`
+    footer: isTicket
+      ? `You received this because you got tickets to an event hosted by ${organizer} on Ingather.`
+      : `You received this because you RSVP'd to an event hosted by ${organizer} on Ingather.`
   });
 };
 
@@ -637,7 +641,9 @@ const sendSigninAlertEmail = async ({ email, workspaceName, deviceLabel, time, r
 const buildRsvpQrEmailPayload = (details) => ({
   to: details.email,
   recipientName: details.attendeeName,
-  subject: details.ticketTier?.name
+  subject: details.isTicket
+    ? `${String(details.ticketTier?.name || 'Event').trim()} ticket for ${String(details.attendeeName || 'your guest').trim()}: ${details.eventTitle}`
+    : details.ticketTier?.name
     ? `Your ${String(details.ticketTier.name).trim()} pass for ${details.eventTitle}`
     : `Your check-in QR for ${details.eventTitle}`,
   html: buildRsvpQrEmailHtml(details)
@@ -815,7 +821,234 @@ const sendHelpReplyEmail = async ({ email, organizerName, ...details }) => {
   return result;
 };
 
+// Plans (Dec 2026): Ingather's own receipt once Nomba has confirmed a plan payment.
+const buildPaymentReceiptEmailHtml = ({ organizerName, planLabel, eventTitle, amount, reference, paidAt, periodEnd, dashboardLink }) => {
+  const naira = `\u20A6${Number(amount || 0).toLocaleString('en-NG', { maximumFractionDigits: 0 })}`;
+  const when = paidAt ? new Date(paidAt).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }) : '';
+  const until = periodEnd ? new Date(periodEnd).toLocaleDateString('en-NG', { dateStyle: 'medium', timeZone: 'Africa/Lagos' }) : '';
+  const row = (label, value) => `
+      <tr>
+        <td style="padding: 10px 0; border-top: 1px solid #ECECEA; font-family: Inter, Arial, Helvetica, sans-serif; font-size: 13px; color: #6B6B6B;">${label}</td>
+        <td style="padding: 10px 0; border-top: 1px solid #ECECEA; font-family: Inter, Arial, Helvetica, sans-serif; font-size: 14px; color: #111111; font-weight: 600; text-align: right;">${value}</td>
+      </tr>`;
+  const body = `
+    ${headingBlock(`Payment received: <span style="color: #E8590C;">${escapeHtml(planLabel)}</span>`)}
+    ${textBlock(`Hi ${escapeHtml(organizerName || 'there')}, thank you. Your payment is confirmed and your plan is active now.`)}
+    <tr>
+      <td class="ig-px" style="padding: 0 28px 16px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse: collapse;">
+          ${row('Plan', escapeHtml(planLabel))}
+          ${eventTitle ? row('Event', escapeHtml(eventTitle)) : ''}
+          ${until ? row('Active until', escapeHtml(until)) : ''}
+          ${row('Amount', escapeHtml(naira))}
+          ${when ? row('Paid', escapeHtml(when)) : ''}
+          ${row('Reference', escapeHtml(reference))}
+        </table>
+      </td>
+    </tr>
+    <tr>
+      <td class="ig-px" style="padding: 4px 28px 14px;">${renderEmailButton(dashboardLink, 'Open your dashboard')}</td>
+    </tr>
+    ${textBlock('Payments are processed by Nomba. Keep this email as your receipt. Questions about a payment? Reply to this email and quote the reference.', { size: 13, color: '#6B6B6B', padding: '0 28px 24px' })}`;
+
+  return renderEmailLayout({
+    title: `Payment received: ${planLabel}`,
+    preheader: `${naira} paid for ${planLabel}${eventTitle ? ` (${eventTitle})` : ''}. Reference ${reference}.`,
+    tag: 'Receipt',
+    body,
+    footer: 'You received this because a payment was made on your Ingather account.'
+  });
+};
+
+const sendPaymentReceiptEmail = async ({ email, organizerName, ...details }) => {
+  const result = await sendZeptoMailEmail({
+    to: email,
+    recipientName: organizerName,
+    subject: `Payment received: ${details.planLabel} (${details.reference})`,
+    html: buildPaymentReceiptEmailHtml({ organizerName, ...details })
+  });
+  if (!result.sent) console.error('Payment receipt email error:', result.reason);
+  return result;
+};
+
+// ---------- Ticket sales ----------
+const ticketNaira = (value) => `\u20A6${Number(value || 0).toLocaleString('en-NG', { maximumFractionDigits: 0 })}`;
+const ticketRows = (rows) => `
+    <tr>
+      <td class="ig-px" style="padding: 0 28px 16px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse: collapse;">
+          ${rows.filter((row) => row[1] !== '' && row[1] != null).map(([label, value, strong]) => `
+          <tr>
+            <td style="padding: 10px 0; border-top: 1px solid #ECECEA; font-family: ${EMAIL_FONT}; font-size: 13px; color: ${strong ? '#111111' : '#6B6B6B'}; font-weight: ${strong ? 600 : 400};">${escapeHtml(label)}</td>
+            <td style="padding: 10px 0; border-top: 1px solid #ECECEA; font-family: ${EMAIL_FONT}; font-size: 14px; color: #111111; font-weight: 600; text-align: right;">${escapeHtml(value)}</td>
+          </tr>`).join('')}
+        </table>
+      </td>
+    </tr>`;
+const ticketWhen = (value) => (value ? new Date(value).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }) : '');
+
+const buildTicketReceiptEmailHtml = ({ buyerName, eventTitle, organizerName, items, guestFee, total, reference, paidAt }) => {
+  const count = items.reduce((sum, item) => sum + item.quantity, 0);
+  return renderEmailLayout({
+    title: `Your tickets for ${eventTitle}`,
+    preheader: `${ticketNaira(total)} paid for ${count} ${count === 1 ? 'ticket' : 'tickets'}. Order ${reference}.`,
+    tag: 'Receipt',
+    body: `
+    ${headingBlock(`Thank you, ${escapeHtml(String(buyerName || '').split(/\s+/)[0] || 'there')}. Your payment is confirmed.`)}
+    ${textBlock(count === 1
+      ? `Your QR ticket for <strong style="color: #111111;">${escapeHtml(eventTitle)}</strong> is in its own email.`
+      : `Your ${count} QR tickets for <strong style="color: #111111;">${escapeHtml(eventTitle)}</strong> are in separate emails, one for each person. Forward each one to the person named on it.`)}
+    ${ticketRows([
+      ...items.map((item) => [`${item.quantity} x ${item.name}`, item.amount > 0 ? ticketNaira(item.amount) : 'Free']),
+      ['Ticket fee, payment processing included', guestFee > 0 ? ticketNaira(guestFee) : ''],
+      ['Total paid', ticketNaira(total), true],
+      ['Paid', ticketWhen(paidAt)],
+      ['Order', reference]
+    ])}
+    ${textBlock(`Refunds are decided by ${escapeHtml(organizerName || 'the event host')}. If a ticket is refunded you get the ticket price back${guestFee > 0 ? '; the ticket fee is not refunded' : ''}. Refunds take about 7 days. Payments are processed by Nomba. Keep this email as your receipt.`, { size: 13, color: '#6B6B6B', padding: '0 28px 24px' })}`,
+    footer: `You received this because you bought tickets to an event hosted by ${organizerName || 'an organiser'} on Ingather.`
+  });
+};
+const sendTicketReceiptEmail = async ({ email, buyerName, ...details }) => {
+  const result = await sendZeptoMailEmail({
+    to: email, recipientName: buyerName,
+    subject: `Receipt for ${details.eventTitle} (${details.reference})`,
+    html: buildTicketReceiptEmailHtml({ buyerName, ...details })
+  });
+  if (!result.sent) console.error('Ticket receipt email error:', result.reason);
+  return result;
+};
+
+// kind: approved (the organiser refunded), cancelled (a free ticket), sold_out (paid too late), sent (money sent).
+const ticketDay = (value) => new Date(value).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Lagos' });
+const buildTicketRefundEmailHtml = ({ buyerName, eventTitle, amount, tickets, reference, dueBy, kind }) => {
+  const many = Number(tickets) > 1;
+  const copy = {
+    approved: ['Your refund is approved', `The host of <strong style="color: #111111;">${escapeHtml(eventTitle)}</strong> has refunded ${many ? `${Number(tickets)} of your tickets` : 'your ticket'}. ${many ? 'Those QR codes no longer work' : 'Its QR code no longer works'}. Refunds take about 7 days${dueBy ? `, so expect it by ${escapeHtml(ticketDay(dueBy))}` : ''}. We will email you when we have sent it.`],
+    cancelled: ['Your ticket was cancelled', `The host of <strong style="color: #111111;">${escapeHtml(eventTitle)}</strong> has cancelled ${many ? `${Number(tickets)} of your free tickets` : 'your free ticket'}. ${many ? 'Those QR codes no longer work' : 'Its QR code no longer works'}.`],
+    sold_out: ['These tickets sold out before your payment arrived', `Your payment for <strong style="color: #111111;">${escapeHtml(eventTitle)}</strong> reached us after your tickets were released, and they have now sold out. You will get all of your money back. Refunds take about 7 days, and we will email you when we have sent it.`],
+    sent: ['Your refund has been sent', `We have sent your refund for <strong style="color: #111111;">${escapeHtml(eventTitle)}</strong>. Your bank may take a few working days to show it.`]
+  }[kind];
+  return renderEmailLayout({
+    title: copy[0],
+    preheader: kind === 'cancelled' ? eventTitle : `${ticketNaira(amount)} for ${eventTitle}. Order ${reference}.`,
+    tag: kind === 'cancelled' ? 'Ticket cancelled' : 'Refund',
+    body: `
+    ${headingBlock(copy[0])}
+    ${textBlock(`Hi ${escapeHtml(String(buyerName || '').split(/\s+/)[0] || 'there')}. ${copy[1]}`)}
+    ${ticketRows([['Refund', kind === 'cancelled' ? '' : ticketNaira(amount), true], ['Order', reference]])}
+    ${textBlock('Questions? Reply to this email and quote the order number.', { size: 13, color: '#6B6B6B', padding: '0 28px 24px' })}`,
+    footer: 'You received this because you got tickets on Ingather.'
+  });
+};
+const sendTicketRefundEmail = async ({ email, buyerName, ...details }) => {
+  const result = await sendZeptoMailEmail({
+    to: email, recipientName: buyerName,
+    subject: `${{ approved: 'Refund approved', cancelled: 'Ticket cancelled', sold_out: 'Your payment will be refunded', sent: 'Refund sent' }[details.kind]}: ${details.eventTitle}`,
+    html: buildTicketRefundEmailHtml({ buyerName, ...details })
+  });
+  if (!result.sent) console.error('Ticket refund email error:', result.reason);
+  return result;
+};
+
+const buildTicketPayoutEmailHtml = ({ organizerName, amount, transferCharge, bankName, accountEnding, reference, events }) => renderEmailLayout({
+  title: 'Your ticket money is on its way',
+  preheader: `${ticketNaira(amount - transferCharge)} sent to ${bankName}, account ending ${accountEnding}.`,
+  tag: 'Payout',
+  body: `
+    ${headingBlock(`We sent you ${escapeHtml(ticketNaira(amount - transferCharge))}`)}
+    ${textBlock(`Hi ${escapeHtml(organizerName || 'there')}. This is your ticket money for sales up to Sunday night. We keep 20% of each event's sales until the Monday after the event, so refunds are covered.`)}
+    ${ticketRows([
+      ...events.map((event) => [event.title, event.amount < 0 ? `-${ticketNaira(-event.amount)}` : ticketNaira(event.amount)]),
+      ['Bank transfer charge', transferCharge > 0 ? `-${ticketNaira(transferCharge)}` : ''],
+      ['Sent to you', ticketNaira(amount - transferCharge), true],
+      ['Account', `${bankName}, ending ${accountEnding}`],
+      ['Reference', reference]
+    ])}
+    <tr>
+      <td class="ig-px" style="padding: 4px 28px 24px;">${renderEmailButton('https://ingather.app/pre-events', 'Open your events')}</td>
+    </tr>`,
+  footer: 'You received this because you sell tickets on Ingather.'
+});
+const sendTicketPayoutEmail = async ({ email, organizerName, ...details }) => {
+  const result = await sendZeptoMailEmail({
+    to: email, recipientName: organizerName,
+    subject: `We sent you ${ticketNaira(details.amount - details.transferCharge)} in ticket money`,
+    html: buildTicketPayoutEmailHtml({ organizerName, ...details })
+  });
+  if (!result.sent) console.error('Ticket payout email error:', result.reason);
+  return result;
+};
+
+// A change of payout account. The organiser is always told, so a change they did not ask for is noticed;
+// the Ingather team is told so someone can call them. kind: asked, approved, declined.
+const buildBankChangeEmailHtml = ({ kind, organizerName, readyAt, bankName, accountEnding, accountName, oldBankName, oldAccountEnding }) => {
+  const heading = { asked: 'You asked to change your bank account', approved: 'Your new bank account is approved', declined: 'Your bank account was not changed' }[kind];
+  const text = {
+    asked: `Someone signed in to your Ingather account asked us to pay your ticket money into a new account. We will call you to confirm it. If it is you, the earliest we can approve it is ${readyAt ? ticketDay(readyAt) : 'in 3 working days'}. Until then we keep paying your current account.`,
+    approved: 'We will pay your ticket money into this account from now on.',
+    declined: 'We could not confirm the new account with you, so we have not used it. We will keep paying the account you had before.'
+  }[kind];
+  return renderEmailLayout({
+    title: heading,
+    preheader: `${bankName}, account ending ${accountEnding}.`,
+    tag: 'Bank account',
+    body: `
+    ${headingBlock(heading)}
+    ${textBlock(`Hi ${escapeHtml(organizerName || 'there')}. ${text}`)}
+    ${ticketRows([
+      ['New account', `${bankName}, ending ${accountEnding}`, true],
+      ['Name', accountName],
+      ['Current account', kind === 'asked' && oldBankName ? `${oldBankName}, ending ${oldAccountEnding}` : '']
+    ])}
+    ${textBlock(kind === 'approved'
+      ? 'If this was not you, reply to this email straight away.'
+      : '<strong style="color: #B42318;">If this was not you,</strong> change your password now and reply to this email.', { size: 14, padding: '0 28px 24px' })}`,
+    footer: 'You received this because of a change to your Ingather payout account.'
+  });
+};
+const sendBankChangeEmails = async ({ email, ...details }) => {
+  const subject = { asked: 'Please confirm: change of bank account', approved: 'Your new bank account is approved', declined: 'Your bank account was not changed' }[details.kind];
+  const result = await sendZeptoMailEmail({
+    to: email, recipientName: details.organizerName, subject, html: buildBankChangeEmailHtml(details), replyTo: { address: getHelpInbox(), name: 'Ingather' }
+  });
+  if (!result.sent) console.error('Bank change email error:', result.reason);
+  if (details.kind === 'asked') {
+    const team = await sendZeptoMailEmail({
+      to: getHelpInbox(),
+      recipientName: 'Ingather',
+      subject: `Call to confirm: ${details.organizerName} asked to change bank account`,
+      html: renderEmailLayout({
+        title: 'Bank account change to confirm',
+        preheader: `${details.organizerName}: ${details.bankName}, ending ${details.accountEnding}.`,
+        tag: 'Bank account',
+        body: `
+        ${headingBlock(`Call ${escapeHtml(details.organizerName)} before you approve this`)}
+        ${textBlock('Call the phone number saved with their first account, below. Do not use a number sent with this request.')}
+        ${ticketRows([
+          ['New account', `${details.bankName}, ending ${details.accountEnding}`, true], ['Name', details.accountName],
+          ['Current account', `${details.oldBankName}, ending ${details.oldAccountEnding}`], ['Call', details.phone || 'No phone number saved'], ['Account email', email], ['Can be approved from', ticketDay(details.readyAt)]
+        ])}
+        ${helpButtonRow(`${HELP_APP_ORIGIN}/admin/payouts`, 'Open Payouts')}`,
+        footer: 'You get this because you are on the Ingather team.'
+      })
+    });
+    if (!team.sent) console.error('Bank change team email error:', team.reason);
+  }
+  return result;
+};
+
 module.exports = {
+  buildBankChangeEmailHtml,
+  sendBankChangeEmails,
+  buildTicketReceiptEmailHtml,
+  buildTicketRefundEmailHtml,
+  buildTicketPayoutEmailHtml,
+  sendTicketReceiptEmail,
+  sendTicketRefundEmail,
+  sendTicketPayoutEmail,
+  buildPaymentReceiptEmailHtml,
+  sendPaymentReceiptEmail,
   buildDeviceCodeEmailHtml,
   buildSigninAlertEmailHtml,
   sendDeviceCodeEmail,

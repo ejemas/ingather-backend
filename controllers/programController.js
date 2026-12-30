@@ -95,9 +95,9 @@ const extractRsvpCheckinToken = (value) => {
   return raw;
 };
 
-const normalizeFlyerType = (flyerType) => (
-  flyerType === 'personalized' ? 'personalized' : 'standard'
-);
+// The check-in personalized flyer was retired in Dec 2026 ("I'll be attending" flyers on RSVP pages replace it).
+// Its columns stay in the database, but every event is saved as a standard one from now on.
+const normalizeFlyerType = () => 'standard';
 
 const parsePersonalizedTemplates = (value) => (
   String(value || '')
@@ -870,7 +870,7 @@ const checkInRsvpForProgram = async ({ programId, churchId, token, io }) => {
       [
         id,
         cleanOptionalText(rsvp.full_name),
-        normalizeCollectedEmail(rsvp.email_address),
+        normalizeCollectedEmail(rsvp.ticket_email || rsvp.email_address),
         cleanOptionalText(rsvp.school),
         cleanOptionalText(rsvp.link_url, 1000),
         cleanOptionalText(rsvp.textarea_response, 5000),

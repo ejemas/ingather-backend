@@ -15,6 +15,7 @@ const broadcasts = require('../controllers/adminBroadcastsController');
 const team = require('../controllers/adminTeamController');
 const activity = require('../controllers/adminActivityController');
 const interns = require('../controllers/adminInternsController');
+const payouts = require('../controllers/adminPayoutsController');
 
 const router = express.Router();
 
@@ -144,6 +145,13 @@ router.post('/interns/:id/file/remove', requireAdmin, requireRole('owner'), inte
 router.post('/interns/:id/revoke', requireAdmin, requireRole('owner'), internChanges, interns.setRevoked);
 router.post('/interns/:id/delete', requireAdmin, requireRole('owner'), internChanges, interns.deleteIntern);
 router.post('/interns/:id', requireAdmin, requireRole('owner'), internChanges, interns.updateIntern);
+
+// Ticket payouts and refunds: the owner only. Nothing here moves money; it records what was sent from Nomba.
+router.get('/payouts', requireAdmin, requireRole('owner'), payouts.getPayouts);
+router.post('/payouts', requireAdmin, requireRole('owner'), actions, afterChange, payouts.markPaid);
+router.post('/payouts/:id/undo', requireAdmin, requireRole('owner'), actions, afterChange, payouts.undoPayout);
+router.post('/bank-changes/:id', requireAdmin, requireRole('owner'), actions, afterChange, payouts.decideBankChange);
+router.post('/ticket-refunds/:id/sent', requireAdmin, requireRole('owner'), actions, afterChange, payouts.markRefundSent);
 
 router.use((req, res) => res.status(404).json({ error: 'Not found' }));
 

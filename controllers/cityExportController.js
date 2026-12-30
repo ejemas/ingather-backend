@@ -50,7 +50,7 @@ exports.getExport = async (req, res) => {
     rsvpRows.forEach((row) => {
       rsvpsByPage.get(row.pre_event_id).push({
         fullName: row.full_name || '',
-        emailAddress: row.email_address || '',
+        emailAddress: row.ticket_email || row.email_address || '',
         phoneNumber: row.phone_number || '',
         sex: row.sex || '',
         ticketTier: row.ticket_tier || '',

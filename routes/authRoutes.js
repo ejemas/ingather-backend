@@ -9,7 +9,9 @@ const { passwordValidator } = require('../utils/passwordPolicy');
 
 // Each limiter gets its own prefix so, for example, logins don't use up the password reset allowance
 const emailKey = (prefix) => (req) => `${prefix}:${req.ip}:${String(req.body?.email || '').toLowerCase()}`;
-const registerLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 8 });
+// Sign-up is open to everyone (Dec 2026). Many phones on one mobile network or venue Wi-Fi share an
+// address, so this leaves room for them while still stopping bulk sign-ups.
+const registerLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 20, message: 'Too many sign-ups from this network. Please try again in an hour.' });
 const loginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, keyGenerator: emailKey('login') });
 const otpVerifyLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8, keyGenerator: emailKey('otpVerify') });
 const otpSendLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 4, keyGenerator: emailKey('otpSend') });
@@ -31,28 +33,10 @@ const organizationTypes = [
   'communityGathering'
 ];
 
-const isInviteOnlyMode = () => process.env.INVITE_ONLY_MODE !== 'false';
-
-const blockRegistrationWhenInviteOnly = (req, res, next) => {
-  if (!isInviteOnlyMode()) {
-    return next();
-  }
-
-  if (req.body?.inviteToken) {
-    return next();
-  }
-
-  return res.status(403).json({
-    error: 'Ingather is currently invite-only. Join the waitlist to request access.',
-    inviteOnly: true
-  });
-};
-
 // Register
 router.post(
   '/register',
   registerLimiter,
-  blockRegistrationWhenInviteOnly,
   [
     body('churchName').notEmpty().withMessage('Church name is required'),
     body('branchName').notEmpty().withMessage('Branch name is required'),

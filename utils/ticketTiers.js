@@ -32,6 +32,46 @@ const normalizeTierName = (value) => String(value ?? '')
 // For matching: "VIP", "vip" and " Vip " are the same type.
 const tierKey = (value) => normalizeTierName(value).toLowerCase();
 
+// Ticket sales (Dec 2026): a type with a price can be bought on the event page. price 0 is a free ticket;
+// a type with no price is never offered to guests. The description is public; the note is for ushers.
+const MAX_TIER_DESCRIPTION = 140;
+const MIN_TICKET_PRICE = 100;
+const MAX_TICKET_PRICE = 5000000;
+const MAX_TICKET_QUANTITY = 100000;
+const hasPrice = (tier) => tier?.price !== undefined && tier?.price !== null && tier?.price !== '';
+
+// The sale details of a stored type, or nothing at all when it has no price.
+const saleFields = (item) => {
+  const price = Number(item?.price);
+  if (!hasPrice(item) || !Number.isInteger(price) || price < 0) return {};
+  const quantity = Number(item.quantity);
+  return {
+    price,
+    quantity: Number.isInteger(quantity) && quantity > 0 ? quantity : 0,
+    onSale: item.onSale !== false,
+    description: normalizeTierName(item.description).slice(0, MAX_TIER_DESCRIPTION)
+  };
+};
+
+// Checks the sale details an organiser typed. {} when none were sent (so older screens change nothing).
+const validateSaleInput = (input = {}, current = {}) => {
+  const sent = ['price', 'quantity', 'onSale', 'description'].filter((key) => Object.prototype.hasOwnProperty.call(input, key));
+  if (sent.length === 0) return {};
+  const merged = { ...current, ...Object.fromEntries(sent.map((key) => [key, input[key]])) };
+  if (!hasPrice(merged)) return { price: undefined, quantity: undefined, onSale: undefined, description: undefined };
+  const fail = (message) => Object.assign(new Error(message), { statusCode: 400 });
+  const price = Number(merged.price);
+  if (!Number.isInteger(price) || price < 0) throw fail('Type the ticket price as a whole number, like 5000.');
+  if (price > 0 && price < MIN_TICKET_PRICE) throw fail(`The lowest ticket price is \u20A6${MIN_TICKET_PRICE}. Use 0 for a free ticket.`);
+  if (price > MAX_TICKET_PRICE) throw fail(`The highest ticket price is \u20A6${MAX_TICKET_PRICE.toLocaleString('en-NG')}.`);
+  const quantity = Number(merged.quantity);
+  if (!Number.isInteger(quantity) || quantity < 1) throw fail('Type how many of these tickets there are.');
+  if (quantity > MAX_TICKET_QUANTITY) throw fail(`You can put up to ${MAX_TICKET_QUANTITY.toLocaleString('en-NG')} tickets on sale.`);
+  const description = normalizeTierName(merged.description);
+  if (description.length > MAX_TIER_DESCRIPTION) throw fail(`The description can be up to ${MAX_TIER_DESCRIPTION} characters.`);
+  return { price, quantity, onSale: merged.onSale !== false, description };
+};
+
 const newTierId = () => crypto.randomBytes(4).toString('hex');
 
 const cleanColor = (value, fallback = 'grey') => (COLOR_KEYS.includes(value) ? value : fallback);
@@ -54,7 +94,8 @@ const sanitizeTiers = (value) => {
       id: /^[a-f0-9]{8}$/.test(String(item?.id || '')) ? item.id : newTierId(),
       name,
       color: cleanColor(item?.color),
-      note: normalizeTierName(item?.note).slice(0, MAX_TIER_NOTE)
+      note: normalizeTierName(item?.note).slice(0, MAX_TIER_NOTE),
+      ...saleFields(item)
     });
   });
   return result;
@@ -130,5 +171,7 @@ module.exports = {
   sanitizeTiers,
   resolveTicketTier,
   validateTierInput,
+  validateSaleInput,
+  hasPrice,
   mergeImportedTierNames
 };

@@ -138,39 +138,6 @@ const getSharedDeviceCheckins = async (db, programId) => {
   return parseInt(result.rows[0].shared_device_checkins, 10) || 0;
 };
 
-const parsePersonalizedTemplates = (config = {}) => {
-  const fromArray = Array.isArray(config.templates)
-    ? config.templates.map(message => String(message || '').trim()).filter(Boolean)
-    : [];
-
-  if (fromArray.length > 0) return fromArray;
-
-  return String(config.template || '')
-    .split(/\r?\n/)
-    .map(message => message.trim())
-    .filter(Boolean);
-};
-
-const getFirstName = (fullName) => {
-  const firstName = String(fullName || '').trim().split(/\s+/)[0];
-  return firstName || 'Friend';
-};
-
-const personalizeTemplate = (template, firstName) => (
-  String(template || '[FirstName], you are welcome and deeply valued.')
-    .replace(/\[FirstName\]/gi, firstName)
-);
-
-const selectPersonalizedMessage = (program, formData) => {
-  if (program.flyer_type !== 'personalized') return null;
-
-  const templates = parsePersonalizedTemplates(program.personalized_flyer_config || {});
-  if (templates.length === 0) return null;
-
-  const selectedTemplate = templates[Math.floor(Math.random() * templates.length)];
-  return personalizeTemplate(selectedTemplate, getFirstName(formData.fullName));
-};
-
 const getCountStats = async (programId) => {
   const statsResult = await pool.query(
     `SELECT 
@@ -557,7 +524,7 @@ exports.submitFormData = async (req, res) => {
     }
 
     let isWinner = false;
-    const personalizedMessage = selectPersonalizedMessage(program, formData);
+    const personalizedMessage = null; // retired Dec 2026; the column stays
     const emailAddress = dataFields.emailAddress ? normalizeCollectedEmail(formData.emailAddress) : null;
     const school = dataFields.school ? cleanText(formData.school) : null;
     const linkUrl = dataFields.link ? normalizeUrlField(formData.linkUrl || formData.link) : null;
@@ -717,7 +684,7 @@ exports.submitFastTrackRsvp = async (req, res) => {
        FROM pre_event_rsvps per
        JOIN pre_events pe ON pe.id = per.pre_event_id
        WHERE pe.program_id = $1
-         AND per.email_address = $2
+         AND (per.email_address = $2 OR LOWER(to_jsonb(per)->>'ticket_email') = $2)
          AND per.checkin_token_hash = ANY($3::text[])
        ORDER BY pe.event_date DESC, per.created_at DESC
        LIMIT 1
@@ -761,7 +728,7 @@ exports.submitFastTrackRsvp = async (req, res) => {
 
     const attendeeFormData = {
       fullName: rsvp.full_name || '',
-      emailAddress: rsvp.email_address || '',
+      emailAddress: rsvp.ticket_email || rsvp.email_address || '',
       school: rsvp.school || '',
       linkUrl: rsvp.link_url || '',
       textareaResponse: rsvp.textarea_response || '',
@@ -774,7 +741,7 @@ exports.submitFastTrackRsvp = async (req, res) => {
       age: rsvp.age || '',
       sex: rsvp.sex || ''
     };
-    const personalizedMessage = selectPersonalizedMessage(program, attendeeFormData);
+    const personalizedMessage = null; // retired Dec 2026; the column stays
     const checkedInAt = new Date();
 
     await client.query(

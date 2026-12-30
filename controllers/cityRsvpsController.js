@@ -80,7 +80,7 @@ exports.listRsvps = async (req, res) => {
     if (search) {
       params.push(`%${search.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`);
       const n = params.length;
-      where += ` AND (per.full_name ILIKE $${n} OR per.email_address ILIKE $${n} OR per.phone_number ILIKE $${n})`;
+      where += ` AND (per.full_name ILIKE $${n} OR COALESCE(to_jsonb(per)->>'ticket_email', per.email_address) ILIKE $${n} OR per.phone_number ILIKE $${n})`;
     }
     const totalResult = await pool.query(
       `SELECT COUNT(*)::int AS total
@@ -93,7 +93,7 @@ exports.listRsvps = async (req, res) => {
     const currentPage = Math.min(page, lastPage);
 
     const listResult = await pool.query(
-      `SELECT per.id, per.full_name, per.email_address, per.phone_number, per.attendance_mode, per.created_at,
+      `SELECT per.id, per.full_name, COALESCE(to_jsonb(per)->>'ticket_email', per.email_address) AS email_address, per.phone_number, per.attendance_mode, per.created_at,
               to_jsonb(per)->>'ticket_tier' AS ticket_tier, ${STATUS_SQL} AS guest_status,
               pe.id AS pre_event_id, pe.church_id, pe.title, pe.event_date
          FROM pre_event_rsvps per JOIN pre_events pe ON pe.id = per.pre_event_id

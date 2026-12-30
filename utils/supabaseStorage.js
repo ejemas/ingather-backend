@@ -29,7 +29,7 @@ const getStorageConfig = () => {
   };
 };
 
-const parseDataUrl = (dataUrl) => {
+const parseDataUrl = (dataUrl, maxBytes = MAX_FLYER_BYTES) => {
   if (typeof dataUrl !== 'string') {
     throw new Error('Flyer payload is invalid.');
   }
@@ -45,7 +45,7 @@ const parseDataUrl = (dataUrl) => {
   }
 
   const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length > MAX_FLYER_BYTES) {
+  if (buffer.length > maxBytes) {
     throw new Error('Compressed flyer is still too large. Please use a smaller image.');
   }
 
@@ -65,9 +65,9 @@ const normalizeStorageFolder = (folder) => (
     .replace(/[^a-zA-Z0-9/_-]/g, '-')
 );
 
-const uploadEventFlyer = async ({ churchId, dataUrl, folder = '' }) => {
+const uploadEventFlyer = async ({ churchId, dataUrl, folder = '', maxBytes }) => {
   const { supabaseUrl, serviceRoleKey, bucket } = getStorageConfig();
-  const { buffer, mimeType } = parseDataUrl(dataUrl);
+  const { buffer, mimeType } = parseDataUrl(dataUrl, maxBytes);
   const extension = getExtension(mimeType);
   const folderPrefix = normalizeStorageFolder(folder);
   const scopedFolder = folderPrefix ? `${folderPrefix}/` : '';
