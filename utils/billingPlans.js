@@ -14,9 +14,9 @@ const MONTHLY_GUEST_LIMIT = 1000;
 const UPCOMING_GRACE_SQL = "NOW() - INTERVAL '12 hours'"; // same "upcoming" rule as the Cities page
 
 const PLAN_PRICES = {
-  single: 5000,
+  single: 4999,
   large: 9999,
-  recurring: 15000,
+  recurring: 14999,
   hqEventBase: 10000,
   hqEventCityStandard: 4000,
   hqEventCityLarge: 8000,

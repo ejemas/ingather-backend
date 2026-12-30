@@ -2,6 +2,7 @@ const express = require('express');
 const { body, param } = require('express-validator');
 const preEventController = require('../controllers/preEventController');
 const attendeeFlyerController = require('../controllers/attendeeFlyerController');
+const eventLinkController = require('../controllers/eventLinkController');
 const auth = require('../middleware/auth');
 const validate = require('../middleware/validation');
 const createRateLimiter = require('../middleware/rateLimit');
@@ -88,6 +89,19 @@ const flyerMadeLimiter = createRateLimiter({
 router.post('/public/:slug/flyer/made', flyerMadeLimiter, attendeeFlyerController.countMade);
 router.get('/:id/flyer', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), validate], attendeeFlyerController.getFlyer);
 router.put('/:id/flyer', auth, [param('id').isInt().withMessage('Invalid pre-event ID'), validate], attendeeFlyerController.saveFlyer);
+
+// Personalized links (Jan 2027): ingather.app/<name>.
+const linkCheckLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 300,
+  keyGenerator: (req) => `link-check:${req.churchId}`,
+  message: 'Too many tries. Please wait a few minutes.'
+});
+const linkIdParam = [param('id').isInt().withMessage('Invalid pre-event ID'), validate];
+router.get('/link/:name', eventLinkController.openLink);
+router.get('/:id/link', auth, linkIdParam, eventLinkController.getLink);
+router.get('/:id/link/check', auth, linkCheckLimiter, linkIdParam, eventLinkController.checkLink);
+router.put('/:id/link', auth, linkCheckLimiter, linkIdParam, eventLinkController.saveLink);
 
 router.post('/', auth, preEventValidators, validate, preEventController.createPreEvent);
 router.get('/', auth, preEventController.getPreEvents);

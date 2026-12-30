@@ -53,6 +53,8 @@ const {
   buildRsvpAnalytics
 } = require('../utils/rsvpAnalytics');
 
+const { withPersonalLinks } = require('../utils/eventLinks');
+
 const PUBLIC_FRONTEND_ORIGIN = 'https://ingather.app';
 const QR_EMAIL_PREPARATION_CONCURRENCY = 5;
 
@@ -826,7 +828,7 @@ exports.getPreEvents = async (req, res) => {
       [req.churchId]
     );
 
-    return res.json({ preEvents: result.rows.map(mapPreEvent) });
+    return res.json({ preEvents: await withPersonalLinks(result.rows.map(mapPreEvent)) });
   } catch (error) {
     console.error('Get pre-events error:', error);
     return res.status(500).json({ error: 'Server error fetching pre-events.' });
@@ -857,7 +859,7 @@ exports.getPreEventById = async (req, res) => {
 
     const rsvps = rsvpsResult.rows.map(mapRsvp);
     return res.json({
-      preEvent: mapPreEvent(preEvent, { rsvpCount: rsvps.length }),
+      preEvent: await withPersonalLinks(mapPreEvent(preEvent, { rsvpCount: rsvps.length })),
       rsvps,
       analytics: buildRsvpAnalytics(rsvpsResult.rows),
       qrEmailQuota
@@ -1378,7 +1380,7 @@ exports.updatePreEvent = async (req, res) => {
       });
     }
 
-    return res.json({ preEvent: mapPreEvent(result.rows[0]) });
+    return res.json({ preEvent: await withPersonalLinks(mapPreEvent(result.rows[0])) });
   } catch (error) {
     if (uploadedBanner?.flyerStoragePath) {
       deleteEventFlyer(uploadedBanner.flyerStoragePath).catch(deleteError => {

@@ -5,9 +5,9 @@ const crypto = require('crypto');
 const { priceFor, PLAN_PRICES } = require('../utils/billingPlans');
 
 test('plan prices are worked out on the server', () => {
-  assert.equal(priceFor({ plan: 'single' }), 5000);
+  assert.equal(priceFor({ plan: 'single' }), 4999);
   assert.equal(priceFor({ plan: 'large' }), 9999);
-  assert.equal(priceFor({ plan: 'recurring' }), 15000);
+  assert.equal(priceFor({ plan: 'recurring' }), 14999);
   assert.equal(priceFor({ plan: 'hq_monthly', cityCount: 5 }), 70000);
   assert.equal(
     priceFor({ plan: 'hq_event', items: [{ size: 'standard' }, { size: 'standard' }, { size: 'large' }] }),
