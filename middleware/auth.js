@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { isTokenStillValid } = require('../utils/sessionGuard');
 const { verifyCityPass, recordCityPassChanges } = require('../utils/cities');
+const { suspendedIds, SUSPENDED_ERROR } = require('../utils/suspension');
 
 const auth = async (req, res, next) => {
   let decoded;
@@ -16,6 +17,12 @@ const auth = async (req, res, next) => {
     decoded = jwt.verify(token, process.env.JWT_SECRET);
   } catch (error) {
     return res.status(401).json({ error: 'Token is not valid' });
+  }
+
+  // Suspended by the Ingather team: signed out everywhere until it is lifted.
+  const suspended = await suspendedIds();
+  if (suspended.size > 0 && (suspended.has(Number(decoded.churchId)) || suspended.has(Number(decoded.hqChurchId)))) {
+    return res.status(401).json(SUSPENDED_ERROR);
   }
 
   // HQ managing one of its cities (Cities, Nov 2026). Only these tokens carry hqChurchId;

@@ -2,7 +2,9 @@
 // (no guest names, emails or phone numbers). Results are kept for 5 minutes so opening
 // the dashboard many times does not add load to the live database.
 const pool = require('../config/database');
-const { ticketsReady, mondayStart, loadEventMoney } = require('../utils/ticketSales');
+const { ticketsReady, mondayStart, loadEventMoney, refundDueBy } = require('../utils/ticketSales');
+const { suspendedIds } = require('../utils/suspension');
+const { PLAN_LABELS } = require('../utils/billingPlans');
 
 const CACHE_MS = 5 * 60 * 1000;
 const RANGES = { '7d': 7, '30d': 30, '90d': 90, all: null };
@@ -83,6 +85,17 @@ const LIVE_PROGRAMS_SQL = `
      AND (p.date + p.end_time + CASE WHEN p.end_time < p.start_time THEN INTERVAL '1 day' ELSE INTERVAL '0' END) >= now_local.t
    ORDER BY p.date + p.start_time`;
 
+// How far organisers get after signing up. City pages belong to their HQ, so they are not counted.
+const signupFunnel = async () => {
+  const sold = (await ticketsReady())
+    ? "OR EXISTS (SELECT 1 FROM ticket_orders o WHERE o.church_id = c.id AND o.status = 'paid' AND o.total > 0)" : '';
+  return safe('signupFunnel', `SELECT COUNT(*)::int AS signed_up,
+      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM programs p WHERE p.church_id = c.id) OR EXISTS (SELECT 1 FROM pre_events pe WHERE pe.church_id = c.id))::int AS made_event,
+      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM pre_events pe JOIN pre_event_rsvps r ON r.pre_event_id = pe.id WHERE pe.church_id = c.id))::int AS got_rsvps,
+      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM billing_payments b WHERE b.church_id = c.id AND b.status = 'paid') ${sold})::int AS paid
+    FROM churches c WHERE c.parent_church_id IS NULL`);
+};
+
 const buildOverview = async (rangeKey) => {
   const days = RANGES[rangeKey];
   const since = sinceFor(days);
@@ -90,7 +103,7 @@ const buildOverview = async (rangeKey) => {
 
   const [
     checkins, orgs, events, rsvps, waitlist, qr, flyers,
-    growth, funnel, topOrgs, types, locations, features, live, activity
+    growth, funnel, topOrgs, types, locations, features, live, activity, signups
   ] = await Promise.all([
     safe('checkins', `SELECT COUNT(*)::bigint AS n,
         COUNT(*) FILTER (WHERE $1::timestamptz IS NOT NULL AND checked_in_at >= $1::timestamptz)::bigint AS d,
@@ -208,7 +221,8 @@ const buildOverview = async (rangeKey) => {
         WHERE (p.date + p.end_time + CASE WHEN p.end_time < p.start_time THEN INTERVAL '1 day' ELSE INTERVAL '0' END) <= (NOW() AT TIME ZONE 'Africa/Lagos')
           AND p.date >= (NOW() AT TIME ZONE 'Africa/Lagos')::date - 14
         ORDER BY p.date DESC, p.end_time DESC LIMIT 6`)
-    ])
+    ]),
+    signupFunnel()
   ]);
 
   const kpi = (rows, extra = {}) => (rows ? {
@@ -273,6 +287,9 @@ const buildOverview = async (rangeKey) => {
       ranOne: funnel[0].ran_one,
       ranRecent: funnel[0].ran_recent
     } : null,
+    signupFunnel: signups ? {
+      signedUp: signups[0].signed_up, madeEvent: signups[0].made_event, gotRsvps: signups[0].got_rsvps, paid: signups[0].paid
+    } : null,
     topOrgs: topOrgs ? topOrgs.map((row) => ({
       name: [row.church_name, row.branch_name].filter((part) => part && part.trim() && part.trim().toLowerCase() !== 'main').join(', '),
       type: TYPE_LABELS[row.organization_type] || 'General event',
@@ -315,23 +332,91 @@ const getOverview = async (req, res) => {
   }
 };
 
+// Plan payments Nomba has not confirmed yet. The first 15 minutes are left out: people are still paying.
+const WAITING_SQL = "b.status = 'pending' AND b.created_at > NOW() - INTERVAL '48 hours' AND b.created_at < NOW() - INTERVAL '15 minutes'";
+
+// What each organiser is owed for sales up to last Sunday night. Suspended organisers are held back.
+const organisersToPay = async () => {
+  const suspended = await suspendedIds();
+  const totals = new Map();
+  (await loadEventMoney(pool, { salesBefore: mondayStart() })).forEach((event) => {
+    if (!suspended.has(event.churchId)) totals.set(event.churchId, (totals.get(event.churchId) || 0) + event.due);
+  });
+  return [...totals.values()].filter((due) => due > 0);
+};
+
+// GET /api/admin/overview/money?range=30d  (owners only): what Ingather earned, and what needs doing today.
+const getMoney = async (req, res) => {
+  const rangeKey = Object.prototype.hasOwnProperty.call(RANGES, req.query.range) ? req.query.range : '30d';
+  const since = sinceFor(RANGES[rangeKey]);
+  const from = since ? since.toISOString() : null;
+  try {
+    const ready = await ticketsReady();
+    const [plans, onPlan, ending, waiting, tickets, refunds, changes, due] = await Promise.all([
+      pool.query(`SELECT plan, SUM(amount)::int AS total, COUNT(*)::int AS n FROM billing_payments
+                   WHERE status = 'paid' AND ($1::timestamptz IS NULL OR paid_at >= $1::timestamptz) GROUP BY plan`, [from]),
+      pool.query(`SELECT (SELECT COUNT(DISTINCT church_id) FROM billing_account_plans WHERE starts_at <= NOW() AND ends_at > NOW() AND source = 'payment')::int AS monthly,
+                         (SELECT COUNT(DISTINCT b.church_id) FROM billing_event_plans b JOIN pre_events pe ON pe.id = b.pre_event_id
+                           WHERE b.source = 'payment' AND pe.event_date >= NOW() - INTERVAL '12 hours'
+                             AND NOT EXISTS (SELECT 1 FROM billing_account_plans a WHERE a.church_id = b.church_id AND a.starts_at <= NOW() AND a.ends_at > NOW() AND a.source = 'payment'))::int AS per_event`),
+      pool.query(`SELECT m.plan, m.ends_at, c.church_name FROM (
+                    SELECT church_id, plan, MAX(ends_at) AS ends_at, BOOL_OR(starts_at <= NOW()) AS started
+                      FROM billing_account_plans WHERE ends_at > NOW() GROUP BY church_id, plan) m
+                    JOIN churches c ON c.id = m.church_id WHERE m.started ORDER BY m.ends_at LIMIT 4`),
+      pool.query(`SELECT c.church_name, b.created_at, COUNT(*) OVER()::int AS n FROM billing_payments b JOIN churches c ON c.id = b.church_id
+                   WHERE ${WAITING_SQL} ORDER BY b.created_at DESC LIMIT 1`),
+      ready ? pool.query(`SELECT COALESCE(SUM(i.organiser_share + i.fee), 0)::int AS guests_paid, COALESCE(SUM(i.fee), 0)::int AS fees,
+                                 COUNT(i.id)::int AS tickets, COUNT(DISTINCT o.pre_event_id)::int AS events
+                            FROM ticket_orders o JOIN ticket_items i ON i.order_id = o.id
+                           WHERE o.status = 'paid' AND o.total > 0 AND ($1::timestamptz IS NULL OR o.paid_at >= $1::timestamptz)`, [from]) : { rows: [{}] },
+      ready ? pool.query(`SELECT o.buyer_name, r.created_at, COUNT(*) OVER()::int AS n, SUM(r.amount) OVER()::int AS total
+                            FROM ticket_refunds r JOIN ticket_orders o ON o.id = r.order_id WHERE r.status = 'to_send' ORDER BY r.created_at LIMIT 1`) : { rows: [] },
+      ready ? pool.query("SELECT COUNT(*)::int AS n FROM ticket_bank_changes WHERE status = 'waiting'") : { rows: [{ n: 0 }] },
+      ready ? organisersToPay() : []
+    ]);
+    const plansTotal = plans.rows.reduce((sum, row) => sum + row.total, 0);
+    const sold = tickets.rows[0];
+    const refund = refunds.rows[0];
+    return res.json({
+      range: rangeKey,
+      earned: plansTotal + (sold.fees || 0),
+      sources: [
+        { key: 'tickets', label: 'Ticket fees', total: sold.fees || 0 },
+        ...plans.rows.map((row) => ({ key: row.plan, label: PLAN_LABELS[row.plan] || row.plan, total: row.total }))
+      ].filter((row) => row.total > 0).sort((a, b) => b.total - a.total),
+      tickets: { guestsPaid: sold.guests_paid || 0, count: sold.tickets || 0, events: sold.events || 0 },
+      onPlan: { monthly: onPlan.rows[0].monthly, perEvent: onPlan.rows[0].per_event },
+      ending: ending.rows.map((row) => ({ organiser: row.church_name, planLabel: PLAN_LABELS[row.plan], endsAt: row.ends_at })),
+      todo: {
+        payouts: { count: due.length, total: due.reduce((sum, item) => sum + item, 0) },
+        refunds: refund ? { count: refund.n, total: refund.total, buyer: refund.buyer_name, dueBy: refundDueBy(refund.created_at) } : { count: 0, total: 0 },
+        bankChanges: changes.rows[0].n,
+        payments: waiting.rows[0] ? { count: waiting.rows[0].n, organiser: waiting.rows[0].church_name, since: waiting.rows[0].created_at } : { count: 0 }
+      }
+    });
+  } catch (error) {
+    console.error('Admin money overview failed:', error.message);
+    return res.status(500).json({ error: 'Could not load the money numbers. Please try again.' });
+  }
+};
+
 // GET /api/admin/summary: small counts for the side menu badges.
 let summaryCache = null;
 // Organisers to pay for sales up to last Sunday night, plus refunds to send and bank changes to check (menu badge).
 const countPayoutsWaiting = async () => {
   if (!(await ticketsReady())) return 0;
-  const totals = new Map();
-  (await loadEventMoney(pool, { salesBefore: mondayStart() })).forEach((event) => totals.set(event.churchId, (totals.get(event.churchId) || 0) + event.due));
+  const due = await organisersToPay();
   const refunds = await pool.query("SELECT COUNT(*)::int AS n FROM ticket_refunds WHERE status = 'to_send'");
   const changes = await pool.query("SELECT COUNT(*)::int AS n FROM ticket_bank_changes WHERE status = 'waiting'");
-  return [...totals.values()].filter((due) => due > 0).length + refunds.rows[0].n + changes.rows[0].n;
+  return due.length + refunds.rows[0].n + changes.rows[0].n;
 };
 
 const getSummary = async (req, res) => {
   if (summaryCache && summaryCache.expires > Date.now()) return res.json(summaryCache.data);
-  const [waitlist, help] = await Promise.all([
+  const [waitlist, help, payments] = await Promise.all([
     safe('summary.waitlist', `SELECT COUNT(*)::int AS n FROM waitlist_leads WHERE status = 'pending'`),
-    safe('summary.help', `SELECT COUNT(*)::int AS n FROM help_tickets WHERE status = 'waiting'`)
+    safe('summary.help', `SELECT COUNT(*)::int AS n FROM help_tickets WHERE status = 'waiting'`),
+    safe('summary.payments', `SELECT COUNT(*)::int AS n FROM billing_payments b WHERE ${WAITING_SQL}`)
   ]);
   let payoutsWaiting = 0;
   try {
@@ -339,7 +424,7 @@ const getSummary = async (req, res) => {
   } catch (error) {
     console.error('Admin payouts count failed:', error.message);
   }
-  const data = { waitlistPending: n(waitlist), helpWaiting: n(help), payoutsWaiting, updatedAt: new Date().toISOString() };
+  const data = { waitlistPending: n(waitlist), helpWaiting: n(help), payoutsWaiting, paymentsWaiting: n(payments), updatedAt: new Date().toISOString() };
   summaryCache = { data, expires: Date.now() + 60 * 1000 };
   return res.json(data);
 };
@@ -378,4 +463,4 @@ const getRsvpAlerts = async (req, res) => {
   }
 };
 
-module.exports = { getOverview, getSummary, getRsvpAlerts, clearSummaryCache, cityFromLocation, _cache: cache };
+module.exports = { getOverview, getMoney, getSummary, getRsvpAlerts, clearSummaryCache, cityFromLocation, _cache: cache };

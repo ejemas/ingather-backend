@@ -16,6 +16,10 @@ const team = require('../controllers/adminTeamController');
 const activity = require('../controllers/adminActivityController');
 const interns = require('../controllers/adminInternsController');
 const payouts = require('../controllers/adminPayoutsController');
+const payments = require('../controllers/adminPaymentsController');
+const orders = require('../controllers/adminOrdersController');
+const links = require('../controllers/adminLinksController');
+const reminders = require('../controllers/adminRemindersController');
 
 const router = express.Router();
 
@@ -75,6 +79,7 @@ router.post('/auth/logout', auth.logout);
 
 // Overview (everyone on the team can look)
 router.get('/overview', requireAdmin, requireRole('viewer'), requireSection('overview'), overview.getOverview);
+router.get('/overview/money', requireAdmin, requireRole('owner'), overview.getMoney);
 router.get('/summary', requireAdmin, requireRole('viewer'), overview.getSummary);
 router.get('/rsvp-alerts', requireAdmin, requireRole('viewer'), requireSection('overview'), overview.getRsvpAlerts);
 
@@ -92,6 +97,8 @@ router.post('/waitlist/:id/revoke', requireAdmin, requireRole('owner'), actions,
 router.get('/orgs', requireAdmin, requireRole('viewer'), requireSection('orgs'), orgs.listOrgs);
 router.get('/orgs/export', requireAdmin, requireRole('admin'), requireSection('orgs'), orgs.exportOrgs);
 router.get('/orgs/:id', requireAdmin, requireRole('viewer'), requireSection('orgs'), orgs.getOrg);
+router.post('/orgs/:id/suspend', requireAdmin, requireRole('owner'), actions, afterChange, orgs.suspendOrg);
+router.post('/orgs/:id/unsuspend', requireAdmin, requireRole('owner'), actions, afterChange, orgs.unsuspendOrg);
 
 // Events: locked for admins. Viewers can look; owners can export.
 router.get('/events', requireAdmin, requireRole('viewer'), requireSection('events'), events.listEvents);
@@ -148,10 +155,36 @@ router.post('/interns/:id', requireAdmin, requireRole('owner'), internChanges, i
 
 // Ticket payouts and refunds: the owner only. Nothing here moves money; it records what was sent from Nomba.
 router.get('/payouts', requireAdmin, requireRole('owner'), payouts.getPayouts);
+router.get('/payouts/export', requireAdmin, requireRole('owner'), payouts.exportPayouts);
+router.get('/ticket-refunds', requireAdmin, requireRole('owner'), payouts.listRefunds);
+router.get('/ticket-refunds/export', requireAdmin, requireRole('owner'), payouts.exportRefunds);
 router.post('/payouts', requireAdmin, requireRole('owner'), actions, afterChange, payouts.markPaid);
 router.post('/payouts/:id/undo', requireAdmin, requireRole('owner'), actions, afterChange, payouts.undoPayout);
 router.post('/bank-changes/:id', requireAdmin, requireRole('owner'), actions, afterChange, payouts.decideBankChange);
 router.post('/ticket-refunds/:id/sent', requireAdmin, requireRole('owner'), actions, afterChange, payouts.markRefundSent);
+
+// Payout reminders (Jan 2027), owners only
+router.get('/payout-reminders', requireAdmin, requireRole('owner'), reminders.getReminders);
+router.post('/payout-reminders/settings', requireAdmin, requireRole('owner'), actions, reminders.saveSetting);
+router.post('/payout-reminders/send', requireAdmin, requireRole('owner'), actions, reminders.sendNow);
+
+// Plan payments and free plans (Jan 2027), owners only
+router.get('/payments', requireAdmin, requireRole('owner'), payments.listPayments);
+router.get('/payments/export', requireAdmin, requireRole('owner'), payments.exportPayments);
+router.post('/payments/:id/check', requireAdmin, requireRole('owner'), actions, afterChange, payments.checkPayment);
+router.get('/plan-organisers', requireAdmin, requireRole('owner'), payments.findOrganisers);
+router.post('/plans/give', requireAdmin, requireRole('owner'), actions, afterChange, payments.givePlan);
+
+// Ticket orders (Jan 2027), owners only: they show buyers' names and emails
+router.get('/ticket-orders', requireAdmin, requireRole('owner'), orders.listOrders);
+router.get('/ticket-orders/export', requireAdmin, requireRole('owner'), orders.exportOrders);
+router.get('/ticket-orders/:id', requireAdmin, requireRole('owner'), orders.getOrder);
+router.post('/ticket-orders/:id/check', requireAdmin, requireRole('owner'), actions, afterChange, orders.checkOrder);
+router.post('/ticket-orders/:id/resend', requireAdmin, requireRole('owner'), actions, orders.resendOrder);
+
+// Personalized links (Jan 2027)
+router.get('/links', requireAdmin, requireRole('viewer'), requireSection('links'), links.listLinks);
+router.post('/links/:name/remove', requireAdmin, requireRole('owner'), actions, links.removeLink);
 
 router.use((req, res) => res.status(404).json({ error: 'Not found' }));
 

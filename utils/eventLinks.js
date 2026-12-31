@@ -37,6 +37,16 @@ const nameProblem = (name) => {
   return null;
 };
 
+// Names the Ingather team removed and blocked. Before sql/2027-01-02-admin-update.sql has run, none are.
+const isNameBlocked = async (name) => {
+  try {
+    return ((await pool.query('SELECT 1 FROM event_link_blocks WHERE name = $1', [name])).rows || []).length > 0;
+  } catch (error) {
+    if (!isMissingTable(error)) throw error;
+    return false;
+  }
+};
+
 const linkUrl = (name) => `${PUBLIC_FRONTEND_ORIGIN}/${name}`;
 
 // Puts the personalized link on pages about to be sent to their organiser. Never throws: without the
@@ -60,4 +70,4 @@ const withPersonalLinks = async (pages) => {
   return pages;
 };
 
-module.exports = { MIN_NAME, MAX_NAME, MAX_NAMES_PER_PAGE, RESERVED, cleanName, isMissingTable, linkUrl, nameProblem, withPersonalLinks };
+module.exports = { MIN_NAME, MAX_NAME, MAX_NAMES_PER_PAGE, RESERVED, cleanName, isMissingTable, isNameBlocked, linkUrl, nameProblem, withPersonalLinks };

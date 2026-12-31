@@ -123,6 +123,8 @@ require('./controllers/billingController').startPaymentReconciler();
 // Ticket sales (Dec 2026).
 app.use('/api/tickets', require('./routes/ticketRoutes'));
 require('./controllers/ticketController').startTicketChecks();
+// Payout reminder emails (Jan 2027).
+require('./utils/payoutReminders').startPayoutReminders();
 
 // Socket.io connection
 io.on('connection', (socket) => {

@@ -3,6 +3,7 @@
 // A ticket becomes a normal guest on the event page, so QR passes, scanning and exports work as before.
 const crypto = require('crypto');
 const pool = require('../config/database');
+const { isSuspended } = require('../utils/suspension');
 const nomba = require('../utils/nomba');
 const preEvents = require('./preEventController');
 const {
@@ -78,6 +79,7 @@ exports.createOrder = async (req, res) => {
     );
     const preEvent = found.rows[0];
     if (!preEvent) throw ticketError(404, 'Event page not found.');
+    if (await isSuspended(preEvent.church_id)) throw ticketError(403, 'Ticket sales are paused for this event.', 'SALES_CLOSED');
 
     const body = req.body || {};
     const wanted = new Map();

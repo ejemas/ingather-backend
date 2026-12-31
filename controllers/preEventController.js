@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const pool = require('../config/database');
+const { suspendedIds, isSuspended } = require('../utils/suspension');
 const { safeCheckGuestRoom, organiserLimitMessage, PUBLIC_FULL_MESSAGE } = require('../utils/billingPlans');
 const { getPublicFlyer, getDesignPath } = require('./attendeeFlyerController');
 const {
@@ -1457,7 +1458,7 @@ exports.getPublicPreEvent = async (req, res) => {
     const result = await pool.query(
       `SELECT pe.id, pe.title, pe.event_date, pe.description, pe.venue_name, pe.city,
               pe.banner_url, pe.rsvp_fields, pe.rsvp_field_config, pe.custom_form_schema, pe.community_links, pe.slug, pe.is_rsvp_active,
-              pe.rsvp_closes_at, pe.discover_enabled, pe.virtual_attendance_enabled, c.church_name, c.logo_url AS church_logo_url,
+              pe.rsvp_closes_at, pe.discover_enabled, pe.virtual_attendance_enabled, pe.church_id, c.church_name, c.logo_url AS church_logo_url,
               COUNT(per.id) AS rsvp_count
        FROM pre_events pe
        JOIN churches c ON c.id = pe.church_id
@@ -1471,6 +1472,8 @@ exports.getPublicPreEvent = async (req, res) => {
       return res.status(404).json({ error: 'RSVP page not found.' });
     }
 
+    // An organiser suspended by the Ingather team: the page shows as closed.
+    if (await isSuspended(result.rows[0].church_id)) result.rows[0].is_rsvp_active = false;
     const preEvent = mapPreEvent(result.rows[0]);
     // City picker: an HQ page can send each guest to their city's RSVP page. Never fails the page.
     const cityPicker = await getPublicCityPicker(result.rows[0].id);
@@ -1508,10 +1511,12 @@ exports.getDiscoverPreEvents = async (req, res) => {
     const search = cleanText(req.query.q, 120);
     const wantFacets = req.query.facets === '1' || req.query.facets === 'true';
 
+    const hidden = [...(await suspendedIds())]; // suspended organisers (whole numbers only)
     const baseWhere = `pe.discover_enabled = TRUE
          AND pe.is_rsvp_active = TRUE
          AND pe.event_date >= (CURRENT_TIMESTAMP - INTERVAL '12 hours')
-         AND (pe.rsvp_closes_at IS NULL OR pe.rsvp_closes_at > CURRENT_TIMESTAMP)`;
+         AND (pe.rsvp_closes_at IS NULL OR pe.rsvp_closes_at > CURRENT_TIMESTAMP)${hidden.length ? `
+         AND pe.church_id NOT IN (${hidden.join(', ')})` : ''}`;
     const filters = [];
     const filterParams = [];
 
@@ -1602,7 +1607,7 @@ exports.submitPublicRsvp = async (req, res) => {
     }
 
     const preEvent = eventResult.rows[0];
-    if (preEvent.is_rsvp_active === false) {
+    if (preEvent.is_rsvp_active === false || await isSuspended(preEvent.church_id)) {
       return res.status(403).json({ error: 'RSVPs are currently closed for this event.' });
     }
 

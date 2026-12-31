@@ -143,6 +143,9 @@ const loadEventMoney = async (queryable, { salesBefore, churchId = null, preEven
               COALESCE(SUM(CASE WHEN i.refunded_at IS NULL THEN i.organiser_share ELSE i.organiser_share - i.price END)
                 FILTER (WHERE o.paid_at < $1), 0)::int AS earned,
               COALESCE(SUM(i.fee), 0)::int AS fees,
+              COALESCE(SUM(i.organiser_share + i.fee) FILTER (WHERE o.paid_at < $1), 0)::int AS guests_paid,
+              COALESCE(SUM(i.fee) FILTER (WHERE o.paid_at < $1), 0)::int AS fees_before,
+              COALESCE(SUM(i.price) FILTER (WHERE i.refunded_at IS NOT NULL AND o.paid_at < $1), 0)::int AS refunded,
               COALESCE(SUM(i.price) FILTER (WHERE i.refunded_at IS NULL AND o.paid_at < $1), 0)::int AS sales
          FROM ticket_orders o JOIN ticket_items i ON i.order_id = o.id
         WHERE o.status = 'paid' AND o.total > 0
@@ -172,6 +175,10 @@ const loadEventMoney = async (queryable, { salesBefore, churchId = null, preEven
       earned: row.earned,
       sales: row.sales,
       fees: row.fees,
+      // earned = guestsPaid - feesBefore - refunded, all for sales before `salesBefore`.
+      guestsPaid: row.guests_paid,
+      feesBefore: row.fees_before,
+      refunded: row.refunded,
       paid: row.paid,
       ...dueForEvent({ earned: row.earned, paid: row.paid, eventDate, salesBefore })
     };

@@ -3,6 +3,8 @@
 const pool = require('../config/database');
 const { logAdminActivity } = require('../utils/adminActivity');
 const { sendTicketPayoutEmail, sendTicketRefundEmail, sendBankChangeEmails } = require('../utils/emailService');
+const { suspendedIds, isSuspended } = require('../utils/suspension');
+const { lagosTime, sendCsv } = require('../utils/adminCsv');
 const { ticketError, ticketsReady, mondayStart, nextMonday, loadEventMoney, refundDueBy } = require('../utils/ticketSales');
 
 const clip = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -17,10 +19,20 @@ const sendError = (res, error, fallback) => {
 const groupByOrganiser = (events) => {
   const groups = new Map();
   events.forEach((event) => {
-    if (!groups.has(event.churchId)) groups.set(event.churchId, { churchId: event.churchId, due: 0, events: [] });
+    if (!groups.has(event.churchId)) groups.set(event.churchId, { churchId: event.churchId, due: 0, guestsPaid: 0, fees: 0, refunds: 0, theirs: 0, paid: 0, events: [] });
     const group = groups.get(event.churchId);
     group.due += event.due;
-    if (event.due !== 0) group.events.push({ preEventId: event.preEventId, title: event.title, amount: event.due, final: event.finished });
+    // The sums behind the amount. Events already paid in full are left out, so the columns add up:
+    // guestsPaid - fees - refunds = theirs, and theirs - paid - due = what is kept until the event ends.
+    if (event.earned !== event.paid || event.due !== 0) {
+      group.guestsPaid += event.guestsPaid;
+      group.fees += event.feesBefore;
+      group.refunds += event.refunded;
+      group.theirs += event.earned;
+      group.paid += event.paid;
+      group.open = [...(group.open || []), event.preEventId];
+    }
+    if (event.due !== 0) group.events.push({ preEventId: event.preEventId, title: event.title, amount: event.due, final: event.finished, date: event.eventDate });
   });
   return groups;
 };
@@ -43,6 +55,15 @@ const getPayouts = async (req, res) => {
          FROM churches c LEFT JOIN ticket_bank_accounts b ON b.church_id = c.id WHERE c.id = ANY($1::int[])`,
       [ids]
     )).rows : [];
+    const suspended = await suspendedIds();
+    // Tickets sold, by type and what each guest paid, for the "how we got here" list.
+    const lines = dueNow.size ? (await pool.query(
+      `SELECT o.church_id, o.pre_event_id, MAX(COALESCE(pe.title, o.event_title)) AS title, i.tier_name, (i.organiser_share + i.fee)::int AS each, COUNT(*)::int AS n
+         FROM ticket_orders o JOIN ticket_items i ON i.order_id = o.id LEFT JOIN pre_events pe ON pe.id = o.pre_event_id
+        WHERE o.status = 'paid' AND o.total > 0 AND o.paid_at < $1 AND i.price > 0 AND o.church_id = ANY($2::int[])
+        GROUP BY o.church_id, o.pre_event_id, i.tier_name, i.organiser_share + i.fee ORDER BY o.pre_event_id, i.tier_name`,
+      [salesBefore, [...dueNow.keys()]]
+    )).rows : [];
     const toRow = (group) => {
       const person = people.find((row) => row.id === group.churchId) || {};
       return {
@@ -51,6 +72,10 @@ const getPayouts = async (req, res) => {
         email: person.email || '',
         amount: group.due,
         events: group.events,
+        sums: { guestsPaid: group.guestsPaid, fees: group.fees, refunds: group.refunds, theirs: group.theirs, paid: group.paid, kept: group.theirs - group.paid - group.due },
+        lines: lines.filter((line) => line.church_id === group.churchId && (group.open || []).includes(line.pre_event_id))
+          .map((line) => ({ event: line.title, type: line.tier_name, count: line.n, each: line.each, total: line.n * line.each })),
+        suspended: suspended.has(group.churchId),
         phone: person.contact_phone || '',
         bank: person.account_number ? {
           bankName: person.bank_name, accountNumber: person.account_number, accountName: person.account_name, confirmed: person.confirmed === true,
@@ -74,13 +99,18 @@ const getPayouts = async (req, res) => {
          FROM ticket_bank_changes w JOIN churches c ON c.id = w.church_id LEFT JOIN ticket_bank_accounts b ON b.church_id = w.church_id
         WHERE w.status = 'waiting' ORDER BY w.ready_at ASC`
     );
-    const now2 = list(dueNow);
+    const everyone = list(dueNow);
+    const now2 = everyone.filter((row) => !row.suspended);
+    const paidOut = (await pool.query('SELECT COUNT(*)::int AS n, COALESCE(SUM(amount), 0)::int AS total FROM ticket_payouts WHERE undone_at IS NULL')).rows[0];
     const held = upToNext.reduce((sum, event) => sum + event.earned - event.paid, 0);
     return res.json({
       ready: true,
       salesBefore,
       payday,
       toPay: now2,
+      onHold: everyone.filter((row) => row.suspended),
+      paidTotal: paidOut.total,
+      paidCount: paidOut.n,
       toPayTotal: now2.reduce((sum, row) => sum + row.amount, 0),
       next: list(dueNext),
       nextTotal: list(dueNext).reduce((sum, row) => sum + row.amount, 0),
@@ -122,6 +152,7 @@ const markPaid = async (req, res) => {
     if (!Number.isInteger(transferCharge) || transferCharge < 0 || transferCharge > 5000 || transferCharge >= amount) {
       throw ticketError(400, 'Type the transfer charge as a whole number, like 70.');
     }
+    if (await isSuspended(churchId)) throw ticketError(409, 'This organiser is suspended, so their payout is held. Lift the suspension first.');
     await client.query('BEGIN');
     open = true;
     // Two clicks, or two people, can't record the same payout twice.
@@ -249,4 +280,74 @@ const decideBankChange = async (req, res) => {
   }
 };
 
-module.exports = { getPayouts, markPaid, undoPayout, markRefundSent, decideBankChange };
+// GET /api/admin/payouts/export  -> every payout marked as sent, one row for each event
+const exportPayouts = async (req, res) => {
+  try {
+    if (!(await ticketsReady())) throw ticketError(503, 'Ticket sales are not switched on yet.');
+    const rows = (await pool.query(
+      `SELECT p.id, p.sent_at, c.church_name, c.email, l.event_title, l.amount, p.transfer_charge, p.bank_name, p.account_number, p.account_name, p.reference, p.sent_by
+         FROM ticket_payouts p JOIN churches c ON c.id = p.church_id JOIN ticket_payout_lines l ON l.payout_id = p.id
+        WHERE p.undone_at IS NULL ORDER BY p.sent_at DESC, p.id DESC, l.id LIMIT 10000`
+    )).rows;
+    await logAdminActivity({ req, admin: req.admin, kind: 'change', action: 'Exported payouts', detail: `${rows.length} rows` });
+    return sendCsv(res, 'payouts',
+      ['Payout', 'Sent (Nigeria time)', 'Organiser', 'Email', 'Event', 'Amount (NGN)', 'Transfer charge for the whole payout (NGN)', 'Bank', 'Account', 'Account name', 'Nomba reference', 'Sent by'],
+      rows.map((row) => [row.id, lagosTime(row.sent_at), row.church_name, row.email, row.event_title, row.amount, row.transfer_charge, row.bank_name, `ending ${row.account_number.slice(-4)}`, row.account_name, row.reference, row.sent_by]));
+  } catch (error) {
+    return sendError(res, error, 'Could not export. Please try again.');
+  }
+};
+
+const REFUND_WORDS = { organiser: 'Asked by organiser', sold_out: 'Tickets had sold out' };
+const REFUNDS_FROM = `FROM ticket_refunds r JOIN ticket_orders o ON o.id = r.order_id JOIN churches c ON c.id = o.church_id LEFT JOIN pre_events pe ON pe.id = o.pre_event_id
+  WHERE r.status = 'sent'`;
+const REFUND_PAGE = 25;
+const refundSearch = (value) => {
+  const search = String(value || '').trim().slice(0, 120);
+  return search
+    ? { params: [`%${search.replace(/[\\%_]/g, (m) => `\\${m}`)}%`], sql: ' AND (o.buyer_name ILIKE $1 OR o.buyer_email ILIKE $1 OR o.reference ILIKE $1 OR o.event_title ILIKE $1 OR pe.title ILIKE $1 OR c.church_name ILIKE $1)' }
+    : { params: [], sql: '' };
+};
+
+// GET /api/admin/ticket-refunds?q=&page=1  -> refunds already sent
+const listRefunds = async (req, res) => {
+  const page = Math.max(1, Math.min(400, parseInt(req.query.page, 10) || 1));
+  const { params, sql } = refundSearch(req.query.q);
+  try {
+    if (!(await ticketsReady())) return res.json({ ready: false });
+    const [rows, all] = await Promise.all([
+      pool.query(`SELECT r.*, o.reference, o.buyer_name, o.buyer_email, COALESCE(pe.title, o.event_title) AS title, c.church_name ${REFUNDS_FROM}${sql}
+        ORDER BY r.sent_at DESC, r.id DESC LIMIT ${REFUND_PAGE} OFFSET ${(page - 1) * REFUND_PAGE}`, params),
+      pool.query(`SELECT COUNT(*)::int AS n, COALESCE(SUM(r.amount), 0)::int AS total, COUNT(DISTINCT LOWER(o.buyer_email))::int AS buyers ${REFUNDS_FROM}${sql}`, params)
+    ]);
+    return res.json({
+      ready: true, page, total: all.rows[0].n, amount: all.rows[0].total, buyers: all.rows[0].buyers,
+      refunds: rows.rows.map((row) => ({
+        id: row.id, buyerName: row.buyer_name, buyerEmail: row.buyer_email, eventTitle: row.title, organiser: row.church_name, reference: row.reference,
+        why: REFUND_WORDS[row.reason], amount: row.amount, tickets: row.ticket_count, askedAt: row.created_at, sentAt: row.sent_at, sentBy: row.sent_by, sentReference: row.sent_reference
+      }))
+    });
+  } catch (error) {
+    return sendError(res, error, 'Could not load refunds. Please try again.');
+  }
+};
+
+// GET /api/admin/ticket-refunds/export
+const exportRefunds = async (req, res) => {
+  try {
+    if (!(await ticketsReady())) throw ticketError(503, 'Ticket sales are not switched on yet.');
+    const rows = (await pool.query(
+      `SELECT r.*, o.reference, o.buyer_name, o.buyer_email, COALESCE(pe.title, o.event_title) AS title, c.church_name
+         ${REFUNDS_FROM.replace("WHERE r.status = 'sent'", '')} ORDER BY r.created_at DESC, r.id DESC LIMIT 10000`
+    )).rows;
+    await logAdminActivity({ req, admin: req.admin, kind: 'change', action: 'Exported refunds', detail: `${rows.length} rows` });
+    return sendCsv(res, 'refunds',
+      ['Buyer', 'Email', 'Event', 'Organiser', 'Order', 'Why', 'Amount (NGN)', 'Status', 'Asked for (Nigeria time)', 'Sent (Nigeria time)', 'Nomba reference', 'Sent by'],
+      rows.map((row) => [row.buyer_name, row.buyer_email, row.title, row.church_name, row.reference, REFUND_WORDS[row.reason], row.amount,
+        row.status === 'sent' ? 'Sent' : 'To send', lagosTime(row.created_at), lagosTime(row.sent_at), row.sent_reference, row.sent_by]));
+  } catch (error) {
+    return sendError(res, error, 'Could not export. Please try again.');
+  }
+};
+
+module.exports = { exportPayouts, listRefunds, exportRefunds, getPayouts, markPaid, undoPayout, markRefundSent, decideBankChange };

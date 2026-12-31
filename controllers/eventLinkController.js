@@ -2,7 +2,7 @@
 const pool = require('../config/database');
 const { getGuestAllowance } = require('../utils/billingPlans');
 const { getSettings } = require('../utils/ticketSales');
-const { MAX_NAME, MAX_NAMES_PER_PAGE, cleanName, isMissingTable, linkUrl, nameProblem } = require('../utils/eventLinks');
+const { MAX_NAME, MAX_NAMES_PER_PAGE, cleanName, isMissingTable, isNameBlocked, linkUrl, nameProblem } = require('../utils/eventLinks');
 
 const httpError = (statusCode, message, extra = {}) => Object.assign(new Error(message), { statusCode, ...extra });
 
@@ -32,6 +32,7 @@ const getAccess = async (preEvent) => {
 
 // Can this page use the name? Returns the words to show, or null when it can.
 const takenProblem = async (queryable, preEvent, name) => {
+  if (await isNameBlocked(name)) return 'Ingather does not allow this name. Try another one.';
   const row = (await queryable.query(
     `SELECT l.church_id, l.pre_event_id, pe.title
        FROM event_links l LEFT JOIN pre_events pe ON pe.id = l.pre_event_id

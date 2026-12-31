@@ -2,6 +2,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const pool = require('../config/database');
+const { isSuspended, SUSPENDED_ERROR } = require('../utils/suspension');
 const { notePasswordChanged } = require('../utils/sessionGuard');
 const { getCityLock, renameCitiesForHq } = require('../utils/cities');
 const {
@@ -315,6 +316,8 @@ exports.login = async (req, res) => {
     if (!isMatch) {
       return res.status(400).json({ error: 'Invalid credentials' });
     }
+
+    if (await isSuspended(church.id)) return res.status(403).json(SUSPENDED_ERROR);
 
     // Check if email is verified
     if (!church.is_verified) {

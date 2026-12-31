@@ -1038,7 +1038,119 @@ const sendBankChangeEmails = async ({ email, ...details }) => {
   return result;
 };
 
+// ---------- Admin update (Jan 2027) ----------
+const adminDay = (value) => new Date(value).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Lagos' }).replace(',', '');
+const buttonRow = (href, label) => `
+    <tr>
+      <td class="ig-px" style="padding: 4px 28px 24px;">${renderEmailButton(href, label)}</td>
+    </tr>`;
+
+// Payout reminders. kind: coming (money on Monday), no_bank (no account to pay), event_close (the last 20%).
+const buildPayoutReminderEmailHtml = ({ kind, organizerName, payday, events, total, kept, bankName, accountEnding, eventTitle, eventDay, finalDay }) => {
+  const hello = `Hi ${escapeHtml(organizerName || 'there')}.`;
+  const monday = escapeHtml(adminDay(payday || finalDay));
+  const copy = {
+    coming: {
+      title: 'Your ticket money comes on Monday',
+      text: `${hello} This is what we expect to send you on ${monday}.`,
+      after: 'The amount can change until Sunday night if tickets are sold or refunded. Is the bank account wrong? Open your event\'s ticket sales and change it.',
+      button: 'Open your events'
+    },
+    no_bank: {
+      title: 'Add a bank account to get your ticket money',
+      text: `${hello} You have ticket money ready for ${monday}, but we don't have a bank account to send it to. Add one before Sunday night.`,
+      after: 'If you add it later, we will pay you on the Monday after. Your money stays safe with us until then.',
+      button: 'Add your bank account'
+    },
+    event_close: {
+      title: 'Your event is close. Here is when you get the rest of your money',
+      text: `${hello} <strong style="color: #111111;">${escapeHtml(eventTitle || '')}</strong> is on ${escapeHtml(eventDay ? adminDay(eventDay) : '')}. We send the last part of your ticket money on ${monday}.`,
+      after: 'We keep 20% of ticket sales until the event is over, so refunds are covered. Tickets sold after today are added to it.',
+      button: 'Open your events'
+    }
+  }[kind];
+  return renderEmailLayout({
+    title: copy.title,
+    preheader: kind === 'event_close' ? `${ticketNaira(total)} on ${adminDay(finalDay)}.` : `${ticketNaira(total)} so far.`,
+    tag: 'Payout reminder',
+    body: `
+    ${headingBlock(escapeHtml(copy.title))}
+    ${textBlock(copy.text)}
+    ${ticketRows([
+      ...(events || []).map((event) => [event.title, event.amount < 0 ? `-${ticketNaira(-event.amount)}` : ticketNaira(event.amount)]),
+      [kind === 'event_close' ? 'Still to come, so far' : 'Total so far', ticketNaira(total), true],
+      ['Kept until your event ends', kept > 0 ? ticketNaira(kept) : ''],
+      ['Going to', bankName ? `${bankName}, ending ${accountEnding}` : 'No bank account yet']
+    ])}
+    ${textBlock(escapeHtml(copy.after), { size: 14, color: '#5A5A5A' })}
+    ${buttonRow('https://ingather.app/pre-events', copy.button)}`,
+    footer: 'You received this because you sell tickets on Ingather.'
+  });
+};
+const sendPayoutReminderEmail = async ({ email, ...details }) => {
+  const subject = {
+    coming: `Your ticket money comes on Monday: ${ticketNaira(details.total)} so far`,
+    no_bank: 'Add a bank account to get your ticket money',
+    event_close: `When you get the rest of your ticket money: ${details.eventTitle}`
+  }[details.kind];
+  const result = await sendZeptoMailEmail({ to: email, recipientName: details.organizerName, subject, html: buildPayoutReminderEmailHtml(details) });
+  if (!result.sent) console.error('Payout reminder email error:', result.reason);
+  return result;
+};
+
+const buildPlanGiftEmailHtml = ({ organizerName, planLabel, eventTitle, guests, endsAt, eventId }) => renderEmailLayout({
+  title: `Ingather gave you the ${planLabel} plan`,
+  preheader: `${eventTitle ? `For ${eventTitle}. ` : ''}Nothing to pay.`,
+  tag: 'Your plan',
+  body: `
+    ${headingBlock(`You have the <span style="color: #C84B07;">${escapeHtml(planLabel)}</span> plan, on us`)}
+    ${textBlock(`Hi ${escapeHtml(organizerName || 'there')}. The Ingather team gave you this plan for free. It is on now and there is nothing to pay.`)}
+    ${ticketRows([
+      ['Plan', planLabel],
+      ['Event', eventTitle || ''],
+      ['Guests', `Up to ${Number(guests).toLocaleString('en-NG')}${eventTitle ? '' : ' for each event'}`],
+      ['Active until', endsAt ? adminDay(endsAt) : '']
+    ])}
+    ${buttonRow(eventId ? `https://ingather.app/pre-events/${eventId}` : 'https://ingather.app/billing', eventId ? 'Open your event' : 'Open your plan')}`,
+  footer: 'You received this because of a change to the plan on your Ingather account.'
+});
+const sendPlanGiftEmail = async ({ email, organizerName, ...details }) => {
+  const result = await sendZeptoMailEmail({
+    to: email, recipientName: organizerName, subject: `Ingather gave you the ${details.planLabel} plan`,
+    html: buildPlanGiftEmailHtml({ organizerName, ...details }), replyTo: { address: getHelpInbox(), name: 'Ingather' }
+  });
+  if (!result.sent) console.error('Free plan email error:', result.reason);
+  return result;
+};
+
+const buildLinkRemovedEmailHtml = ({ organizerName, name, eventTitle, slug, reason }) => renderEmailLayout({
+  title: 'We removed your personalized link',
+  preheader: `ingather.app/${name} no longer opens your event.`,
+  tag: 'Personalized link',
+  body: `
+    ${headingBlock('We removed your personalized link')}
+    ${textBlock(`Hi ${escapeHtml(organizerName || 'there')}. <strong style="color: #111111;">ingather.app/${escapeHtml(name)}</strong> no longer opens ${eventTitle ? escapeHtml(eventTitle) : 'your event'}.`)}
+    ${ticketRows([['Why', reason]])}
+    ${textBlock(slug ? 'Your event page is still open on its normal link. You can choose a different name from your event page.' : 'Reply to this email if you think this is a mistake.')}
+    ${slug ? buttonRow(`https://ingather.app/rsvp/${slug}`, 'Open your event page') : ''}`,
+  footer: 'You received this because of a change to a link on your Ingather account. Reply if you think it is a mistake.'
+});
+const sendLinkRemovedEmail = async ({ email, organizerName, ...details }) => {
+  const result = await sendZeptoMailEmail({
+    to: email, recipientName: organizerName, subject: `We removed your link ingather.app/${details.name}`,
+    html: buildLinkRemovedEmailHtml({ organizerName, ...details }), replyTo: { address: getHelpInbox(), name: 'Ingather' }
+  });
+  if (!result.sent) console.error('Link removed email error:', result.reason);
+  return result;
+};
+
 module.exports = {
+  buildPayoutReminderEmailHtml,
+  sendPayoutReminderEmail,
+  buildPlanGiftEmailHtml,
+  sendPlanGiftEmail,
+  buildLinkRemovedEmailHtml,
+  sendLinkRemovedEmail,
   buildBankChangeEmailHtml,
   sendBankChangeEmails,
   buildTicketReceiptEmailHtml,

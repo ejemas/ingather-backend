@@ -93,15 +93,48 @@ const sendBroadcastTest = ({ to, name, title, message }) => send({
     + `<p style="margin: 0; font-size: 14px; line-height: 1.6; color: #3F3F3F; white-space: pre-wrap;">${escapeHtml(message)}</p></div>`
 });
 
-// Every owner is told about every broadcast.
-const alertBroadcastSent = ({ title, adminName, reached, when }) => alertOwners({
-  subject: `Ingather admin: a broadcast went to ${reached} organisations`,
-  title: 'A broadcast went to every organiser',
+// Every owner is told about every broadcast. `group` names the chosen group, or is empty for everyone.
+const alertBroadcastSent = ({ title, adminName, reached, when, group = '' }) => alertOwners({
+  subject: `Ingather admin: a broadcast went to ${reached} ${reached === 1 ? 'organisation' : 'organisations'}`,
+  title: group ? 'A broadcast went to some organisers' : 'A broadcast went to every organiser',
   lines: [
-    `"${title}" now shows in the notifications of ${reached} organisations.`,
+    `"${title}" now shows in the notifications of ${reached} ${reached === 1 ? 'organisation' : 'organisations'}${group ? ` (${group})` : ''}.`,
     `Sent by ${adminName} on ${when}, confirmed with their authenticator code.`,
     'Broadcasts cannot be unsent. If this was not them, remove their access from the Team page.'
   ]
+});
+
+const nairaWords = (value) => `\u20A6${Number(value || 0).toLocaleString('en-NG')}`;
+const row = (label, value, strong) => `<tr><td style="padding: 9px 0; border-top: 1px solid ${strong ? '#111111' : '#ECECEA'}; font-size: 14px; color: ${strong ? '#111111' : '#5A5A5A'}; font-weight: ${strong ? 600 : 400};">${escapeHtml(label)}</td><td style="padding: 9px 0; border-top: 1px solid ${strong ? '#111111' : '#ECECEA'}; font-size: 14px; font-weight: 600; color: #111111; text-align: right;">${escapeHtml(value)}</td></tr>`;
+
+// Monday morning: who to pay today. Sent to one owner at a time.
+const sendOwnerPayoutReminder = ({ to, name, organisers, total, refunds, refundsTotal, link }) => {
+  const count = organisers.length;
+  const title = count ? `Pay ${count} ${count === 1 ? 'organiser' : 'organisers'} today` : `Send ${refunds} ${refunds === 1 ? 'refund' : 'refunds'}`;
+  const first = organisers.filter((item) => item.firstPayout).map((item) => item.name);
+  const noBank = organisers.filter((item) => !item.hasBank).map((item) => item.name);
+  return send({
+    to, name,
+    subject: `${title}${count ? `: ${nairaWords(total)}` : ''}`,
+    title,
+    body: p(`Good morning${name ? `, ${escapeHtml(String(name).split(/\s+/)[0])}` : ''}. ${count ? 'These are ready to pay from Nomba.' : 'Nobody is waiting for a payout today.'}`)
+      + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse: collapse; margin: 0 0 14px;">`
+      + organisers.map((item) => row(item.name, nairaWords(item.amount))).join('')
+      + (count ? row('Total', nairaWords(total), true) : '')
+      + (refunds ? row(`Refunds to send (${refunds})`, nairaWords(refundsTotal)) : '')
+      + '</table>'
+      + (first.length ? p(`First payout: ${escapeHtml(first.join(', '))}. Call to confirm the account before you pay.`) : '')
+      + (noBank.length ? p(`No bank account yet: ${escapeHtml(noBank.join(', '))}. You can't pay them until they add one.`) : '')
+      + `<p style="margin: 18px 0 0;"><a href="${escapeHtml(link)}" style="display: inline-block; padding: 12px 20px; border-radius: 999px; background: #C84B07; color: #FFFFFF; font-size: 14px; font-weight: 600; text-decoration: none;">Open payouts</a></p>`
+  });
+};
+
+const alertOrganiserSuspended = ({ name, email, reason, by, lifted }) => alertOwners({
+  subject: `Ingather admin: ${name} was ${lifted ? 'allowed back' : 'suspended'}`,
+  title: lifted ? `${name} can use Ingather again` : `${name} was suspended`,
+  lines: lifted
+    ? [`${by} lifted the suspension on ${name} (${email}). Their pages are open again and their payouts are back on the list.`]
+    : [`${by} suspended ${name} (${email}). Reason: ${reason}.`, 'They are signed out, their event pages take nobody new and their payouts are held. You can undo it from Organisations.']
 });
 
 const ROLE_WORDS = { owner: 'Owner', admin: 'Admin', viewer: 'Viewer' };
@@ -149,6 +182,8 @@ const alertPersonRemoved = ({ name, email, by }) => alertOwners({
 });
 
 module.exports = {
+  sendOwnerPayoutReminder,
+  alertOrganiserSuspended,
   sendTeamInvite,
   alertPersonAdded,
   alertRoleChanged,

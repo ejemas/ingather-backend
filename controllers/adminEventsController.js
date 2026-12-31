@@ -2,6 +2,9 @@
 // Times are Nigeria time, the same clock organisers set their events in.
 const pool = require('../config/database');
 const { logAdminActivity } = require('../utils/adminActivity');
+const { PLAN_LABELS, FREE_GUEST_LIMIT, MONTHLY_GUEST_LIMIT } = require('../utils/billingPlans');
+const { ticketsReady } = require('../utils/ticketSales');
+const { sanitizeTiers, hasPrice } = require('../utils/ticketTiers');
 
 const PAGE_SIZE = 25;
 const EXPORT_LIMIT = 10000;
@@ -126,6 +129,58 @@ const STATS = `
     ELSE (SELECT COUNT(*) FROM pre_event_rsvps r WHERE r.pre_event_id = ev2.id AND r.checked_in_at IS NOT NULL)
   END::int AS rsvp_came`;
 
+// Plan, free guests used, tickets sold and personalized link for a page of events, in a few queries.
+// Never fails the list: if one of these can't be read, the events still show without it.
+const addPlans = async (events, rows) => {
+  const ids = rows.map((row) => row.pre_event_id).filter(Boolean);
+  if (!ids.length) return events;
+  try {
+    const selling = await ticketsReady();
+    const free = selling ? 'AND COALESCE(ticket_price, 0) = 0' : '';
+    const [pages, links] = await Promise.all([
+      pool.query(
+        `SELECT pe.id, pe.ticket_tiers, c.parent_church_id, b.plan, b.guest_limit, b.source, m.plan AS month_plan, m.source AS month_source,
+                (SELECT COUNT(*) FROM pre_event_rsvps r WHERE r.pre_event_id = pe.id ${free})::int AS used
+                ${selling ? `, COALESCE((SELECT ts.selling FROM ticket_settings ts WHERE ts.pre_event_id = pe.id), FALSE) AS selling,
+                (SELECT COUNT(*) FROM ticket_items i JOIN ticket_orders o ON o.id = i.order_id
+                  WHERE o.pre_event_id = pe.id AND o.status = 'paid' AND i.refunded_at IS NULL)::int AS sold` : ', FALSE AS selling, 0 AS sold'}
+           FROM pre_events pe JOIN churches c ON c.id = pe.church_id
+           LEFT JOIN billing_event_plans b ON b.pre_event_id = pe.id
+           LEFT JOIN LATERAL (
+             SELECT a.plan, a.source FROM billing_account_plans a
+              WHERE a.starts_at <= NOW() AND a.ends_at > NOW()
+                AND ((a.church_id = c.id AND a.plan IN ('recurring', 'hq_monthly')) OR (a.church_id = c.parent_church_id AND a.plan = 'hq_monthly'))
+              ORDER BY a.ends_at DESC LIMIT 1) m ON TRUE
+          WHERE pe.id = ANY($1::int[])`, [ids]
+      ),
+      pool.query('SELECT pre_event_id, name FROM event_links WHERE is_current AND pre_event_id = ANY($1::int[])', [ids]).catch(() => ({ rows: [] }))
+    ]);
+    const byPage = new Map(pages.rows.map((row) => [row.id, row]));
+    const names = new Map(links.rows.map((row) => [row.pre_event_id, row.name]));
+    return events.map((event, index) => {
+      const page = byPage.get(rows[index].pre_event_id);
+      if (!page) return event;
+      const monthly = page.month_plan && (!page.guest_limit || page.guest_limit < MONTHLY_GUEST_LIMIT);
+      const plan = monthly ? page.month_plan : page.plan;
+      const tiers = sanitizeTiers(page.ticket_tiers).filter(hasPrice);
+      return {
+        ...event,
+        plan: {
+          label: plan ? PLAN_LABELS[plan] : page.parent_church_id ? 'Not covered by HQ' : PLAN_LABELS.free,
+          gift: (monthly ? page.month_source : page.source) === 'admin',
+          used: page.used,
+          limit: plan ? (monthly ? MONTHLY_GUEST_LIMIT : page.guest_limit) : page.parent_church_id ? 0 : FREE_GUEST_LIMIT
+        },
+        tickets: page.selling || page.sold ? { sold: page.sold, total: tiers.reduce((sum, tier) => sum + Number(tier.quantity || 0), 0) } : null,
+        link: names.get(page.id) || null
+      };
+    });
+  } catch (error) {
+    console.warn('Admin event plans:', error.message);
+    return events;
+  }
+};
+
 // GET /api/admin/events?tab=live|upcoming|past&q=&page=1
 const listEvents = async (req, res) => {
   const page = Math.max(1, Math.min(400, parseInt(req.query.page, 10) || 1));
@@ -151,7 +206,7 @@ const listEvents = async (req, res) => {
       pageSize: PAGE_SIZE,
       total: byState[tab] || 0,
       counts: { live: byState.live || 0, upcoming: byState.upcoming || 0, past: byState.past || 0 },
-      events: rows.rows.map(mapEvent)
+      events: await addPlans(rows.rows.map(mapEvent), rows.rows)
     });
   } catch (error) {
     console.error('Admin events list failed:', error.message);
@@ -186,7 +241,7 @@ const getEvent = async (req, res) => {
     );
     if (!base.rows.length) return res.status(404).json({ error: 'Event not found.' });
     const row = base.rows[0];
-    const event = mapEvent(row);
+    const [event] = await addPlans([mapEvent(row)], [row]);
 
     const [page, qr] = await Promise.all([
       row.pre_event_id
